@@ -59,6 +59,10 @@ impl GpuScorer {
         self.limit
     }
 
+    pub fn adapter_info(&self) -> wgpu::AdapterInfo {
+        self.transport.device.adapter_info()
+    }
+
     pub fn score(&mut self, batch: &Batch<'_>) -> Result<Vec<PairResult>, BatchError<GpuError>> {
         batch.score_with(|pairs| {
             let (results, _) = self.transport.run(pairs)?;

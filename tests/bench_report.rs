@@ -1,0 +1,308 @@
+use std::{
+    cell::Cell,
+    process::Command,
+    time::{Duration, Instant},
+};
+use wavekernel::{
+    Batch, PairResult, Score,
+    bench::{Engine, Engines, Output, Source, TRIALS, measure, plan},
+};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Scenario {
+    Normal,
+    AllMiss,
+    WrongRaw,
+    WrongFinal,
+    Error,
+}
+
+// No device, WFA2, sleeps or wall-clock thresholds. A call advances the
+// simulated clock; validation deliberately costs more than the score itself.
+struct Double {
+    time: Cell<Instant>,
+    timing: Cell<bool>,
+    calls: usize,
+    input: Option<usize>,
+    scenario: Scenario,
+}
+
+impl Double {
+    fn new(scenario: Scenario) -> Self {
+        Self {
+            time: Cell::new(Instant::now()),
+            timing: Cell::new(false),
+            calls: 0,
+            input: None,
+            scenario,
+        }
+    }
+}
+
+impl Engines for Double {
+    fn now(&self) -> Instant {
+        self.timing.set(!self.timing.get());
+        self.time.get()
+    }
+
+    fn score_limit(&self) -> u32 {
+        assert!(!self.timing.get(), "validation leaked inside timer");
+        self.time.set(self.time.get() + Duration::from_secs(1));
+        10
+    }
+
+    fn score(&mut self, engine: Engine, batch: &Batch<'_>) -> Result<Output, String> {
+        assert_eq!(self.timing.get(), self.calls != 0, "oracle must be untimed");
+        self.calls += 1;
+        let micros = match engine {
+            Engine::Single => 2000,
+            Engine::Pool => 1000,
+            Engine::Metal => 500,
+        };
+        self.time
+            .set(self.time.get() + Duration::from_micros(micros));
+        let results = batch
+            .score_with::<()>(|pairs| {
+                let ptr = pairs.as_ptr() as usize;
+                assert_eq!(*self.input.get_or_insert(ptr), ptr);
+                Ok(pairs
+                    .iter()
+                    .map(|p| PairResult {
+                        id: p.id(),
+                        score: Score::Complete(
+                            if self.scenario == Scenario::AllMiss || p.id() % 2 == 1 {
+                                11
+                            } else {
+                                1
+                            },
+                        ),
+                    })
+                    .collect())
+            })
+            .unwrap();
+        let mut output = Output::cpu(results);
+        if engine == Engine::Metal {
+            let mut raw = output.results.clone();
+            for r in &mut raw {
+                if r.score == Score::Complete(11) {
+                    r.score = Score::OverLimit;
+                    output.fallback_count += 1;
+                } else {
+                    output.gpu_completed += 1;
+                }
+            }
+            output.fallback_elapsed = Duration::from_nanos(100 * output.fallback_count as u64);
+            if self.calls > 7 {
+                match self.scenario {
+                    Scenario::WrongRaw => raw[0].score = Score::Complete(2),
+                    Scenario::WrongFinal => output.results[0].score = Score::Complete(2),
+                    Scenario::Error => return Err("injected device error".into()),
+                    _ => {}
+                }
+            }
+            output.raw_gpu = Some(raw);
+        }
+        Ok(output)
+    }
+}
+
+#[test]
+fn repeatable_smoke_schema_timing_and_order() {
+    let smoke = plan(Source::Synthetic, false);
+    assert_eq!(smoke.len(), 3);
+    let checksums = [
+        "9e88c075f929e7714f69f421774282d4ae47dd10184150525303c40887217f49",
+        "41f15e102754ed700dac0d8bd02cbd86732dad4e9dbb6c6484656effc09dbfed",
+        "05486d2e8d5c95222aced2f781c190541d34694ba79c59e9d16c680f99960023",
+    ];
+    for (work, checksum) in smoke.into_iter().zip(checksums) {
+        let mut fake = Double::new(Scenario::Normal);
+        let report = measure(&mut fake, work, true).unwrap();
+        assert_eq!(
+            report,
+            measure(&mut Double::new(Scenario::Normal), work, true).unwrap()
+        );
+        assert_eq!(fake.calls, 1 + 6 + TRIALS * (1 + 2 + 4));
+        assert_eq!(report.len(), 2 + TRIALS * 3);
+        let first = &report[0];
+        assert_eq!(first["type"], "workload");
+        assert_eq!(first["optimal_costs"].as_array().unwrap().len(), work.pairs);
+        assert_eq!(first["checksum"], checksum);
+        let mut orders = vec![];
+        for (i, rows) in report[1..report.len() - 1].chunks_exact(3).enumerate() {
+            let mut order = vec![];
+            for (position, row) in rows.iter().enumerate() {
+                assert_eq!(row["mock"], true);
+                assert_eq!(row["type"], "trial");
+                assert_eq!(row["trial"], i);
+                assert_eq!(row["position"], position);
+                assert_eq!(row["checksum"], first["checksum"]);
+                assert_eq!(row["workload"], first["workload"]);
+                assert_eq!(row["elapsed_ns"], 2_000_000);
+                assert_eq!(row["raw_disagreements"], 0);
+                assert_eq!(row["disagreements"], 0);
+                assert!(row["error"].is_null());
+                let engine = row["engine"].as_str().unwrap();
+                order.push(engine);
+                let repeats = match engine {
+                    "single" => 1,
+                    "pool" => 2,
+                    "metal" => 4,
+                    _ => panic!(),
+                };
+                assert_eq!(row["repeats"], repeats);
+                assert_eq!(row["latency_ns"], 2_000_000. / repeats as f64);
+                assert_eq!(
+                    row["pairs_per_second"],
+                    500. * repeats as f64 * work.pairs as f64
+                );
+                if engine == "metal" {
+                    let misses = (work.pairs / 2) * repeats;
+                    assert_eq!(row["fallback_count"], misses);
+                    assert_eq!(row["fallback_ns"], misses * 100);
+                    assert_eq!(row["gpu_completed"], work.pairs * repeats - misses);
+                    assert_eq!(
+                        row["gpu_completion_fraction"],
+                        if work.pairs == 1 { 1. } else { 0.5 }
+                    );
+                }
+            }
+            orders.push(order);
+        }
+        for block in orders.chunks_exact(2) {
+            assert!(block[0].iter().eq(block[1].iter().rev()));
+            let mut engines = block[0].clone();
+            engines.sort();
+            assert_eq!(engines, ["metal", "pool", "single"]);
+        }
+        let summary = report.last().unwrap();
+        assert_eq!(summary["valid"], true);
+        assert_eq!(summary["eligible"], false);
+        let stats = &summary["statistics"];
+        assert_eq!(stats["comparisons"][1]["ratio"]["median"], 2.0);
+        assert_eq!(stats["comparisons"][1]["outcome"], "inconclusive");
+        assert_eq!(stats["engines"][2]["latency_ns"]["q1"], 500_000.);
+        assert_eq!(stats["engines"][2]["latency_ns"]["q3"], 500_000.);
+    }
+}
+
+#[test]
+fn incorrect_failed_and_all_fallback_trials_cannot_win() {
+    for scenario in [
+        Scenario::WrongRaw,
+        Scenario::WrongFinal,
+        Scenario::Error,
+        Scenario::AllMiss,
+    ] {
+        let report = measure(
+            &mut Double::new(scenario),
+            plan(Source::Synthetic, false)[0],
+            true,
+        )
+        .unwrap();
+        let summary = report.last().unwrap();
+        let metal = report.iter().find(|r| r["engine"] == "metal").unwrap();
+        assert_eq!(summary["eligible"], false);
+        if scenario == Scenario::AllMiss {
+            assert_eq!(metal["gpu_completed"], 0);
+            assert_eq!(summary["all_fallback"], true);
+            assert_eq!(summary["valid"], true);
+            assert_eq!(
+                summary["statistics"]["comparisons"][1]["outcome"],
+                "inconclusive"
+            );
+        } else {
+            assert_eq!(summary["valid"], false);
+            assert!(summary["statistics"].is_null());
+            match scenario {
+                Scenario::WrongRaw => assert_eq!(metal["raw_disagreements"], 4),
+                Scenario::WrongFinal => assert_eq!(metal["disagreements"], 4),
+                _ => assert_eq!(metal["error"], "injected device error"),
+            }
+        }
+    }
+}
+
+#[test]
+fn full_matrix_and_separate_frozen_inputs() {
+    let synthetic = plan(Source::Synthetic, true);
+    let maize = plan(Source::MaizeDevelopment, true);
+    assert_eq!(synthetic.len(), 25);
+    assert_eq!(maize.len(), 15);
+    for n in [1, 32, 256, 2048, 8192] {
+        let cells: Vec<_> = synthetic
+            .iter()
+            .filter(|w| w.pairs == n)
+            .map(|w| (w.length, w.edit_percent))
+            .collect();
+        assert_eq!(
+            cells,
+            [
+                (Some(150), Some(1)),
+                (Some(150), Some(5)),
+                (Some(1000), Some(1)),
+                (Some(1000), Some(5)),
+                (None, None)
+            ]
+        );
+    }
+    for w in maize {
+        assert!(w.edit_percent.is_none());
+        let available = if w.layout == "mixed" {
+            matches!(w.pairs, 32 | 256)
+        } else {
+            w.pairs <= 160
+        };
+        assert_eq!(w.inputs().is_ok(), available);
+        let report = measure(&mut Double::new(Scenario::Normal), w, false).unwrap();
+        assert_eq!(report[0]["workload"]["source"], "maize_development");
+        if !available {
+            assert_eq!(report.len(), 1);
+            assert_eq!(report[0]["type"], "unavailable");
+        } else {
+            assert_eq!(
+                report[0]["optimal_costs"].as_array().unwrap().len(),
+                w.pairs
+            );
+        }
+    }
+}
+
+#[test]
+fn invalid_bench_arguments_are_usage_errors() {
+    for args in [
+        &["bench"][..],
+        &["bench", "--smoke", "--full"],
+        &["bench", "--workers", "1", "--full"],
+        &["bench", "--smoke", "--parity-verified"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[cfg(not(all(feature = "gpu", feature = "wfa2")))]
+#[test]
+fn no_backends_means_unavailable_not_fake_timings() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
+        .args(["bench", "--full"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let records: Vec<serde_json::Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(records[0]["schema"], "wavekernel-bench-v1");
+    assert_eq!(records.len(), 26);
+    assert!(
+        records[1..]
+            .iter()
+            .all(|r| r["type"] == "unavailable" && r["reason"].is_string())
+    );
+}
