@@ -7,6 +7,9 @@
 
 use std::{collections::HashSet, error::Error, fmt};
 
+#[cfg(feature = "wfa2")]
+pub mod cpu;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     Query,

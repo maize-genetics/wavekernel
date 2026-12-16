@@ -13,4 +13,5 @@ cargo test --locked
 cargo run --locked -- --help
 ```
 
+See [WK03](docs/handoffs/WK03.md) to build the optional WFA2 CPU reference or reproduce the maize panel.
 
