@@ -3,6 +3,7 @@ use super::{
     profile::{Timer, Timestamps, Trace},
 };
 use crate::bench::{
+    capacity::LIMITS,
     profile::Phases,
     widths::{CONTROL, LANES},
 };
@@ -15,6 +16,17 @@ fn score_limit(storage: u32) -> u32 {
     let width = storage.saturating_sub(4 * 16) / (7 * 4);
     let limit = width.saturating_sub(3) / 2;
     limit - limit % 32
+}
+
+// WGSL rounds each workgroup variable separately, not each nested Row.
+// Keep the original conservative default above for the frozen control.
+fn storage_bytes(limit: u32) -> u32 {
+    let row = 4 * (2 * limit + 3);
+    (3 * row).next_multiple_of(16) + 2 * (2 * row).next_multiple_of(16) + 16
+}
+
+fn supports_limit(limit: u32, storage: u32) -> bool {
+    LIMITS.contains(&limit) && storage_bytes(limit) <= storage
 }
 
 #[repr(C)]
@@ -59,15 +71,20 @@ impl GpuScorer {
 
     /// Experimental one-pair pipeline. Only the lane count and stride change.
     pub fn with_workgroup_size(lanes: u32) -> Result<Self, GpuError> {
-        Self::build(false, lanes)
+        Self::build(false, lanes, None)
+    }
+
+    /// Compile the same 64-lane shader with a fixed inclusive cost bound.
+    pub fn with_score_limit(limit: u32) -> Result<Self, GpuError> {
+        Self::build(false, CONTROL, Some(limit))
     }
 
     /// Request compute pass timestamps only when supported by the adapter.
     pub fn new_profiled() -> Result<Self, GpuError> {
-        Self::build(true, CONTROL)
+        Self::build(true, CONTROL, None)
     }
 
-    fn build(profiling: bool, lanes: u32) -> Result<Self, GpuError> {
+    fn build(profiling: bool, lanes: u32, requested: Option<u32>) -> Result<Self, GpuError> {
         let (device, queue, adapter_limits) = open(profiling)?;
         let limits = device.limits();
         if !supports_width(lanes, &limits) {
@@ -77,7 +94,12 @@ impl GpuScorer {
             )));
         }
         let storage = limits.max_compute_workgroup_storage_size;
-        let limit = score_limit(storage);
+        let limit = requested.unwrap_or_else(|| score_limit(storage));
+        if requested.is_some() && !supports_limit(limit, storage) {
+            return Err(GpuError::Unavailable(format!(
+                "unsupported score limit {limit} (granted {storage} bytes)"
+            )));
+        }
         if limit == 0 {
             return Err(GpuError::Unavailable(format!(
                 "insufficient workgroup storage ({storage} bytes)"
@@ -102,6 +124,21 @@ impl GpuScorer {
     /// The highest exact cost supported by this pipeline, inclusive.
     pub fn score_limit(&self) -> u32 {
         self.limit
+    }
+
+    pub fn supports_score_limit(&self, limit: u32) -> bool {
+        supports_limit(
+            limit,
+            self.transport
+                .device
+                .limits()
+                .max_compute_workgroup_storage_size,
+        )
+    }
+
+    /// Workgroup storage charged against the granted device limit.
+    pub fn workgroup_storage_bytes(&self) -> u32 {
+        storage_bytes(self.limit)
     }
 
     pub fn adapter_info(&self) -> wgpu::AdapterInfo {
@@ -185,10 +222,19 @@ mod tests {
         assert_eq!(score_limit(16_384), 288);
         for storage in 2048..=32_768 {
             let limit = score_limit(storage);
-            let row = 4 * (2 * limit + 3);
-            let matches = (3 * row).next_multiple_of(16);
-            let gaps = (2 * row).next_multiple_of(16);
-            assert!(matches + 2 * gaps + 16 <= storage);
+            assert!(storage_bytes(limit) <= storage);
+        }
+    }
+
+    #[test]
+    fn fixed_limits_require_exact_rounded_storage() {
+        for (limit, bytes) in [(32, 1920), (64, 3712), (128, 7296), (288, 16256)] {
+            assert_eq!(storage_bytes(limit), bytes);
+            assert!(supports_limit(limit, bytes));
+            assert!(!supports_limit(limit, bytes - 1));
+        }
+        for invalid in [0, 33, 256, u32::MAX] {
+            assert!(!supports_limit(invalid, u32::MAX));
         }
     }
 

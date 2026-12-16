@@ -6,7 +6,7 @@ use std::{
 };
 use wavekernel::{
     Batch, PairResult, Score,
-    bench::{Engine, Engines, Output, Source, TRIALS, measure, plan, profile, widths},
+    bench::{Engine, Engines, Output, Source, TRIALS, capacity, measure, plan, profile, widths},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -29,6 +29,7 @@ struct Double {
     input: Option<usize>,
     scenario: Scenario,
     lanes: u32,
+    limit: u32,
 }
 
 impl Double {
@@ -40,6 +41,7 @@ impl Double {
             input: None,
             scenario,
             lanes: widths::CONTROL,
+            limit: 10,
         }
     }
 }
@@ -48,6 +50,14 @@ impl widths::WidthEngines for Double {
     fn select_width(&mut self, lanes: u32) -> Result<(), String> {
         assert!(!self.timing.get(), "pipeline selection leaked inside timer");
         self.lanes = lanes;
+        Ok(())
+    }
+}
+
+impl capacity::CapacityEngines for Double {
+    fn select_limit(&mut self, limit: u32) -> Result<(), String> {
+        assert!(!self.timing.get(), "pipeline selection leaked inside timer");
+        self.limit = limit;
         Ok(())
     }
 }
@@ -61,7 +71,7 @@ impl Engines for Double {
     fn score_limit(&self) -> u32 {
         assert!(!self.timing.get(), "validation leaked inside timer");
         self.time.set(self.time.get() + Duration::from_secs(1));
-        10
+        self.limit
     }
 
     fn score(&mut self, engine: Engine, batch: &Batch<'_>) -> Result<Output, String> {
@@ -71,6 +81,7 @@ impl Engines for Double {
             Engine::Single => 2000,
             Engine::Pool => 1000,
             Engine::Metal if self.lanes == 32 => 250,
+            Engine::Metal if self.limit == 32 => 250,
             Engine::Metal => 500,
         };
         self.time
@@ -83,13 +94,14 @@ impl Engines for Double {
                     .iter()
                     .map(|p| PairResult {
                         id: p.id(),
-                        score: Score::Complete(
-                            if self.scenario == Scenario::AllMiss || p.id() % 2 == 1 {
-                                11
-                            } else {
-                                1
-                            },
-                        ),
+                        score: Score::Complete(if self.limit != 10 {
+                            assert!(!p.query().contains(&b'T'));
+                            p.candidate().iter().filter(|&&b| b == b'T').count() as u32
+                        } else if self.scenario == Scenario::AllMiss || p.id() % 2 == 1 {
+                            11
+                        } else {
+                            1
+                        }),
                     })
                     .collect())
             })
@@ -98,7 +110,7 @@ impl Engines for Double {
         if engine == Engine::Metal {
             let mut raw = output.results.clone();
             for r in &mut raw {
-                if r.score == Score::Complete(11) {
+                if matches!(r.score, Score::Complete(c) if c > self.limit) {
                     r.score = Score::OverLimit;
                     output.fallback_count += 1;
                 } else {
@@ -416,6 +428,53 @@ fn workgroup_replay_pairs_widths_and_rejects_incomplete_evidence() {
 }
 
 #[test]
+fn score_limits_pair_identical_inputs_and_account_for_recovery() {
+    let plan = capacity::plan();
+    assert_eq!(plan.len(), 15);
+    assert_eq!(plan[0].edit_percent, Some(1));
+    assert_eq!(plan[1].edit_percent, Some(5));
+    for (i, mut work) in plan.into_iter().enumerate().skip(2) {
+        assert_eq!(work.pairs, 2048);
+        work.pairs = 32;
+        let mut fake = Double::new(Scenario::Normal);
+        fake.limit = capacity::CONTROL;
+        let records = capacity::measure(&mut fake, work, &capacity::LIMITS, true).unwrap();
+        let summary = records.last().unwrap();
+        assert_eq!(summary["valid"], true);
+        assert_eq!(summary["eligible"], false);
+        assert_eq!(summary["all_fallback"], i == 14);
+        for (index, limit) in capacity::LIMITS.into_iter().enumerate() {
+            let expected = if i < 3 + 3 * index {
+                0
+            } else {
+                [1, 16, 32][(i - 3) % 3]
+            };
+            let stats = &summary["statistics"][index];
+            assert_eq!(stats["score_limit"], limit);
+            assert_eq!(stats["gpu_completed"], 32 - expected);
+            assert_eq!(stats["fallback_count"], expected);
+            assert_eq!(stats["fallback_ns"]["median"], (expected * 100) as f64);
+            assert_eq!(stats["eligible"], false);
+            assert_eq!(
+                stats["outcome"],
+                if limit == 288 {
+                    "baseline"
+                } else {
+                    "inconclusive"
+                }
+            );
+        }
+        assert_eq!(records.len(), 2 + 4 * TRIALS);
+        for row in &records[1..records.len() - 1] {
+            assert_eq!(row["checksum"], records[0]["checksum"]);
+            assert_eq!(row["repeats"], 8);
+            assert_eq!(row["raw_disagreements"], 0);
+            assert_eq!(row["disagreements"], 0);
+        }
+    }
+}
+
+#[test]
 fn invalid_bench_arguments_are_usage_errors() {
     for args in [
         &["bench"][..],
@@ -428,6 +487,9 @@ fn invalid_bench_arguments_are_usage_errors() {
         &["bench", "--workgroup-sizes", "--maize"],
         &["bench", "--workgroup-sizes", "--profile-metal"],
         &["bench", "--workgroup-sizes", "--full"],
+        &["bench", "--score-limits", "--maize"],
+        &["bench", "--score-limits", "--workgroup-sizes"],
+        &["bench", "--score-limits", "--full"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
             .args(args)
@@ -441,6 +503,20 @@ fn invalid_bench_arguments_are_usage_errors() {
 #[cfg(not(all(feature = "gpu", feature = "wfa2")))]
 #[test]
 fn no_backends_means_unavailable_not_fake_timings() {
+    let limits = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
+        .args(["bench", "--score-limits"])
+        .output()
+        .unwrap();
+    assert!(!limits.status.success());
+    let rows: Vec<serde_json::Value> = String::from_utf8(limits.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows[0]["schema"], "wavekernel-score-limits-v1");
+    assert_eq!(rows.len(), 16);
+    assert!(rows[1..].iter().all(|row| row["type"] == "unavailable"));
+
     let widths = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
         .args(["bench", "--workgroup-sizes"])
         .output()

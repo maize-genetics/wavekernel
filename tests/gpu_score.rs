@@ -1,7 +1,10 @@
 mod common;
 
 use common::{cost, fixtures};
-use wavekernel::bench::widths::{CONTROL, LANES};
+use wavekernel::bench::{
+    capacity::LIMITS,
+    widths::{CONTROL, LANES},
+};
 use wavekernel::gpu::GpuScorer;
 use wavekernel::{Batch, Pair, PairResult, Score};
 
@@ -106,6 +109,22 @@ fn multiple_diagonals_per_lane_match_independent_dp() {
 #[test]
 fn inclusive_bound_and_reused_buffers() {
     each_width(check_bound_and_reuse);
+}
+
+#[test]
+fn fixed_limits_preserve_inclusive_bound_and_reuse() {
+    let control = GpuScorer::new().unwrap();
+    for limit in LIMITS {
+        if !control.supports_score_limit(limit) {
+            eprintln!("skipping unsupported S={limit}");
+            continue;
+        }
+        let mut gpu = GpuScorer::with_score_limit(limit).unwrap();
+        assert_eq!(gpu.score_limit(), limit);
+        assert_eq!(gpu.workgroup_size(), CONTROL);
+        assert!(gpu.workgroup_storage_bytes() <= gpu.limits().1.max_compute_workgroup_storage_size);
+        check_bound_and_reuse(&mut gpu);
+    }
 }
 
 fn check_bound_and_reuse(gpu: &mut GpuScorer) {

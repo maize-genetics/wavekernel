@@ -83,3 +83,8 @@ It tests supported widths of 16, 32, 64 and 128 lanes with one pair per
 workgroup. After all-width parity passes, add `--parity-verified` for
 release decisions against the unchanged 64-lane default.
 
+Use `bench --score-limits` for the [WK11 storage comparison](docs/handoffs/WK11.md).
+It holds width at 64 lanes and measures inclusive limits 32, 64, 128 and
+288, including exact CPU recovery. Add `--parity-verified` only after
+all-limit parity passes. Ordinary scoring still uses the original bound.
+

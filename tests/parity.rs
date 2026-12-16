@@ -8,6 +8,7 @@ use orientation::reverse_complement;
 use sha2::{Digest, Sha256};
 use std::{fmt::Write, fs, time::Duration};
 use wavekernel::bench::{
+    capacity::LIMITS,
     profile::Phases,
     widths::{CONTROL, LANES},
 };
@@ -41,6 +42,13 @@ impl Parity {
             if lanes != CONTROL && exact.gpu().supports_workgroup_size(lanes) {
                 let gpu = GpuScorer::with_workgroup_size(lanes).unwrap();
                 assert_eq!(gpu.score_limit(), exact.score_limit());
+                variants.push(ExactScorer::with_gpu(gpu, 4).unwrap());
+            }
+        }
+        for limit in LIMITS {
+            if limit != exact.score_limit() && exact.gpu().supports_score_limit(limit) {
+                let gpu = GpuScorer::with_score_limit(limit).unwrap();
+                assert_eq!(gpu.score_limit(), limit);
                 variants.push(ExactScorer::with_gpu(gpu, 4).unwrap());
             }
         }
@@ -128,21 +136,31 @@ impl Parity {
         if report.fallback_count == 0 {
             assert_eq!(report.fallback_elapsed, Duration::ZERO);
         }
-        // The control has passed the bounded WFA2 check above. Require identical
-        // ordered raw classifications and independently check recovered costs.
+        // Each pipeline must classify against its own inclusive limit.
         for scorer in &mut self.variants {
             let lanes = scorer.gpu().workgroup_size();
+            let bound = scorer.score_limit();
             let actual = scorer
                 .score(&batch)
-                .unwrap_or_else(|e| fail(format!("{lanes} lanes: {e}")));
-            if actual.raw_gpu != report.raw_gpu
-                || actual.results != reference
-                || actual.gpu_completed != completed
-                || actual.fallback_count != report.fallback_count
-            {
-                fail(format!("parity or accounting failure at {lanes} lanes"));
+                .unwrap_or_else(|e| fail(format!("{lanes} lanes S={bound}: {e}")));
+            let mut expected = reference.clone();
+            let mut misses = 0;
+            for r in &mut expected {
+                if matches!(r.score, Score::Complete(c) if c > bound) {
+                    r.score = Score::OverLimit;
+                    misses += 1;
+                }
             }
-            println!("{name}: {lanes} lanes matched raw control and WFA2");
+            if actual.raw_gpu != expected
+                || actual.results != reference
+                || actual.gpu_completed != pairs.len() - misses
+                || actual.fallback_count != misses
+            {
+                fail(format!(
+                    "parity or accounting failure at {lanes} lanes S={bound}"
+                ));
+            }
+            println!("{name}: {lanes} lanes S={bound} matched WFA2, {misses} recovered");
         }
         report
     }
@@ -210,6 +228,25 @@ fn profiling_preserves_order_scores_and_recovery_across_dispatches() {
             assert_eq!(host_only.gpu_compute_ns, None);
             pairs.extend((0..groups).map(|i| Pair::new(i + 100, b"A", b"A").unwrap()));
         }
+    }
+}
+
+#[test]
+fn score_limit_boundaries_preserve_ids_and_recover_only_misses() {
+    let mut parity = Parity::new();
+    let a = vec![b'A'; 289];
+    let t = vec![b'T'; 289];
+    let mut pairs = vec![];
+    for limit in LIMITS {
+        for cost in [limit + 1, limit - 1, limit] {
+            let n = cost as usize;
+            pairs.push(Pair::new(u32::MAX - cost, &a[..n], &t[..n]).unwrap());
+            pairs.push(Pair::new(cost, b"", &a[..n - 1]).unwrap());
+        }
+    }
+    let scored = parity.check("capacity-boundaries", &pairs);
+    for r in scored.results {
+        assert_eq!(r.score, Score::Complete(r.id.min(u32::MAX - r.id)));
     }
 }
 

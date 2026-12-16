@@ -1,3 +1,4 @@
+use super::capacity::Mix;
 use crate::{Batch, Pair, digest, panel::Panel};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -20,6 +21,8 @@ pub struct Workload {
     pub length: Option<usize>,
     pub edit_percent: Option<u8>,
     pub pairs: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mix: Option<Mix>,
 }
 
 pub fn plan(source: Source, full: bool) -> Vec<Workload> {
@@ -44,6 +47,7 @@ pub fn plan(source: Source, full: bool) -> Vec<Workload> {
                     length: Some(length),
                     edit_percent,
                     pairs,
+                    mix: None,
                 });
             }
         }
@@ -54,6 +58,7 @@ pub fn plan(source: Source, full: bool) -> Vec<Workload> {
                 length: None,
                 edit_percent: None,
                 pairs,
+                mix: None,
             });
         }
     }
@@ -127,6 +132,13 @@ impl Workload {
         if !SIZES.contains(&self.pairs) {
             return Some("unsupported batch size");
         }
+        if self.mix.is_some() {
+            return (self.source != Source::Synthetic
+                || self.layout != "controlled"
+                || self.length != Some(1000)
+                || self.edit_percent.is_some())
+            .then_some("unsupported controlled workload");
+        }
         match (self.source, self.layout, self.length, self.edit_percent) {
             (_, "mixed", None, None) => {}
             (Source::Synthetic, "grouped", Some(n), Some(rate)) if CELLS.contains(&(n, rate)) => {}
@@ -156,7 +168,21 @@ impl Workload {
         Ok(Inputs(
             (0..self.pairs)
                 .map(|i| {
-                    if let (Some(len), Some(rate)) = (self.length, self.edit_percent) {
+                    if let Some(mix) = self.mix {
+                        let (mut query, _) = synthetic(1000, 1, i);
+                        query
+                            .iter_mut()
+                            .filter(|b| **b == b'T')
+                            .for_each(|b| *b = b'A');
+                        let mut candidate = query.clone();
+                        // Every T must be paid for. Substituting just those
+                        // positions attains the lower bound without any gaps.
+                        let cost = mix.cost(i);
+                        for j in 0..cost {
+                            candidate[(j * 1000 / cost + i) % 1000] = b'T';
+                        }
+                        (query, candidate)
+                    } else if let (Some(len), Some(rate)) = (self.length, self.edit_percent) {
                         synthetic(len, rate, i)
                     } else {
                         let (len, rate) = CELLS[i % CELLS.len()];
