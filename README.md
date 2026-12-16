@@ -2,6 +2,11 @@
 
 An experiment in wavefront alignment on Apple silicon using Rust, wgpu and Metal.
 
+On the [WK08 Apple M5 runs](docs/poc/wavekernel-benchmark.md), four-worker
+WFA2 beat the complete Metal path at every measured batch size. The report
+includes separate synthetic and maize trials, throughput curves and the
+held-out maize evaluation.
+
 ## Build and test
 
 Install [rustup](https://rustup.rs/). You’ll also need Xcode Command Line Tools
@@ -38,6 +43,21 @@ test cases and checksums. With the WK03 build prerequisites installed:
 ```sh
 cargo test --locked --release --all-features --test parity -- --nocapture
 ```
+
+## Candidate ranking demo
+
+From the repository root on a Metal Mac with the WK03 prerequisites:
+
+```sh
+cargo run --locked --release --all-features -- demo
+```
+
+The demo ranks the first frozen B73 development window's two founder
+interiors and their matched decoys by exact cost. Both CML247 and Oh43
+tie at 0; both decoys cost 106. It checks the reversed candidate order
+and marks every minimum. This compares fixed windows, not ancestry or
+haplotype identity. It does not score the holdout; see the
+[separate parity-gated evaluation](docs/poc/wavekernel-benchmark.md#reproduce).
 
 ## Benchmarks
 

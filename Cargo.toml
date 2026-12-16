@@ -42,3 +42,7 @@ required-features = ["wfa2"]
 [[example]]
 name = "maize_flanks"
 required-features = ["maize"]
+
+[[example]]
+name = "holdout"
+required-features = ["gpu", "wfa2"]

@@ -14,6 +14,17 @@ pub mod cpu;
 pub mod fallback;
 #[cfg(feature = "gpu")]
 pub mod gpu;
+pub mod panel;
+
+fn digest(hash: sha2::Sha256) -> String {
+    use sha2::Digest;
+    use std::fmt::Write;
+    let mut hex = String::with_capacity(64);
+    for byte in hash.finalize() {
+        write!(hex, "{byte:02x}").unwrap();
+    }
+    hex
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
