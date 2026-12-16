@@ -7,8 +7,8 @@ use std::{
 use wavekernel::{
     Batch, PairResult, Score,
     bench::{
-        Engine, Engines, Output, Source, TRIALS, capacity, extension, groups, measure, plan,
-        profile, stream, widths,
+        Engine, Engines, Output, Source, TRIALS, capacity, crossover, extension, groups, measure,
+        plan, profile, stream, widths,
     },
 };
 
@@ -58,6 +58,104 @@ impl widths::WidthEngines for Double {
         assert!(!self.timing.get(), "pipeline selection leaked inside timer");
         self.lanes = lanes;
         Ok(())
+    }
+}
+
+impl crossover::PoolEngines for Double {
+    fn select_pool(&mut self, workers: usize) -> Result<(), String> {
+        assert!(!self.timing.get());
+        assert!(crossover::POOLS.contains(&workers));
+        Ok(())
+    }
+}
+
+#[test]
+fn crossover_plan_is_bounded_and_separate_from_the_frozen_matrix() {
+    use crossover::Case;
+    let output = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
+        .args(["bench", "--crossover-plan"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let manifest: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(manifest, crossover::manifest());
+    assert_ne!(manifest["development_seed"], manifest["confirmation_seed"]);
+    let all = crossover::plan();
+    assert_eq!(all.len(), 311);
+    let selected: Vec<_> = all.into_iter().filter(|c| c.skip().is_none()).collect();
+    assert_eq!(selected.len(), 77);
+    for length in [150, 500, 1000, 2000, 5000, 10000, 25000] {
+        for rate in [10, 100, 200, 500, 1000, 1500] {
+            assert!(selected.iter().any(|c| matches!(c.case,
+                Case::Grouped { length: n, edit_bps } if n == length && edit_bps == rate)));
+        }
+    }
+    for n in [1, 32, 256, 2048, 8192, 32768, 131072] {
+        assert!(selected.iter().any(|c| c.pairs == n));
+    }
+    let controls: Vec<_> = selected
+        .iter()
+        .filter_map(|c| match c.case {
+            Case::Control { workload } => Some(workload),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        serde_json::json!(controls),
+        serde_json::json!(profile::plan())
+    );
+}
+
+#[test]
+fn crossover_freezes_pool_reseeds_and_disqualifies_bad_evidence() {
+    let cell = crossover::Cell {
+        case: crossover::Case::Grouped {
+            length: 150,
+            edit_bps: 10,
+        },
+        pairs: 256,
+    };
+    let run = |scenario, frozen| crossover::measure(&mut Double::new(scenario), cell, frozen, true);
+    let dev = run(Scenario::Normal, None).unwrap();
+    assert_eq!(dev.selected_pool, 2); // exact ties prefer the smaller pool
+    assert_eq!(dev.records.len(), 72);
+    assert_eq!(
+        dev.records[0]["checksum"],
+        run(Scenario::Normal, None).unwrap().records[0]["checksum"]
+    );
+    let replay = run(Scenario::Normal, Some(dev.selected_pool)).unwrap();
+    assert_ne!(replay.records[0]["checksum"], dev.records[0]["checksum"]);
+    assert_eq!(replay.records[0]["phase"], "confirmation");
+    assert_eq!(replay.records[0]["frozen_pool"], 2);
+    assert_eq!(replay.records.len(), 42);
+    assert_eq!(replay.records[1]["cpu_workers"], 1);
+    assert_eq!(replay.records[2]["cpu_workers"], 2);
+    assert_eq!(replay.records[3]["cpu_workers"], 4);
+    assert_eq!(replay.records[4]["recovery_workers"], 4);
+    assert_eq!(replay.records[5]["engine"], "metal");
+    assert_eq!(replay.records[4]["gpu_completed"], 128 * 4);
+    assert_eq!(run(Scenario::Normal, Some(4)).unwrap().records.len(), 32);
+    assert!(run(Scenario::Normal, Some(1)).is_err());
+    for scenario in [
+        Scenario::Normal,
+        Scenario::AllMiss,
+        Scenario::WrongRaw,
+        Scenario::WrongFinal,
+        Scenario::Error,
+    ] {
+        let report = run(scenario, Some(4)).unwrap();
+        let last = report.records.last().unwrap();
+        assert_eq!(last["eligible"], false);
+        assert_eq!(last["all_fallback"], scenario == Scenario::AllMiss);
+        assert_eq!(
+            report.valid,
+            matches!(scenario, Scenario::Normal | Scenario::AllMiss)
+        );
+        if report.valid {
+            assert_eq!(last["statistics"][0]["outcome"], "inconclusive");
+        } else {
+            assert!(last["statistics"].is_null());
+        }
     }
 }
 
@@ -699,6 +797,10 @@ fn invalid_bench_arguments_are_usage_errors() {
         &["bench", "--pairs-per-group", "--maize"],
         &["bench", "--async-batches", "--maize"],
         &["bench", "--async-batches", "--full"],
+        &["bench", "--crossover", "--workers", "4"],
+        &["bench", "--crossover", "--maize"],
+        &["bench", "--crossover", "--profile-metal"],
+        &["bench", "--crossover-plan", "--parity-verified"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
             .args(args)
@@ -712,6 +814,20 @@ fn invalid_bench_arguments_are_usage_errors() {
 #[cfg(not(all(feature = "gpu", feature = "wfa2")))]
 #[test]
 fn no_backends_means_unavailable_not_fake_timings() {
+    let crossover = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
+        .args(["bench", "--crossover", "--parity-verified"])
+        .output()
+        .unwrap();
+    assert!(!crossover.status.success());
+    let rows: Vec<serde_json::Value> = String::from_utf8(crossover.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows[0]["schema"], "wavekernel-crossover-v1");
+    assert_eq!(rows.len(), 312);
+    assert!(rows[1..].iter().all(|r| r["type"] == "unavailable"));
+
     let stream = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
         .args(["bench", "--async-batches"])
         .output()

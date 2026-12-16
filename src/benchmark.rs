@@ -3,7 +3,9 @@ use std::{
     ffi::OsString,
     process::{Command, ExitCode},
 };
-use wavekernel::bench::{self, Source, capacity, extension, groups, profile, stream, widths};
+use wavekernel::bench::{
+    self, Source, capacity, crossover, extension, groups, profile, stream, widths,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -15,6 +17,8 @@ enum Mode {
     Extensions,
     PairsPerGroup,
     AsyncBatches,
+    Crossover,
+    CrossoverPlan,
 }
 
 struct Options {
@@ -53,6 +57,8 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             "--extensions" if mode.is_none() => mode = Some(Mode::Extensions),
             "--pairs-per-group" if mode.is_none() => mode = Some(Mode::PairsPerGroup),
             "--async-batches" if mode.is_none() => mode = Some(Mode::AsyncBatches),
+            "--crossover" if mode.is_none() => mode = Some(Mode::Crossover),
+            "--crossover-plan" if mode.is_none() => mode = Some(Mode::CrossoverPlan),
             "--workers" if workers.is_none() => {
                 workers = Some(args.next()?.to_str()?.parse().ok()?)
             }
@@ -62,9 +68,12 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
         }
     }
     let mode = mode?;
+    if matches!(mode, Mode::Crossover | Mode::CrossoverPlan) && workers.is_some() {
+        return None;
+    }
     let workers = workers.unwrap_or(4);
     if workers < 2
-        || (verified && matches!(mode, Mode::Smoke | Mode::ProfileMetal))
+        || (verified && matches!(mode, Mode::Smoke | Mode::ProfileMetal | Mode::CrossoverPlan))
         || (!matches!(mode, Mode::Smoke | Mode::Full) && source != Source::Synthetic)
     {
         return None;
@@ -90,6 +99,10 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         eprintln!("Invalid benchmark arguments. Run 'wavekernel --help' for usage.");
         return ExitCode::from(2);
     };
+    if config.mode == Mode::CrossoverPlan {
+        println!("{}", crossover::manifest());
+        return ExitCode::SUCCESS;
+    }
     let mut header = json!({
         "type":"run", "schema":"wavekernel-bench-v1", "mock":false,
         "mode":if config.mode == Mode::Full {"full"} else {"smoke"}, "source":config.source,
@@ -126,7 +139,18 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         header["encoding"] = json!("byte");
         header["profiling"] = json!(false);
     }
-    if config.mode == Mode::AsyncBatches {
+    if config.mode == Mode::Crossover {
+        header["schema"] = json!("wavekernel-crossover-v1");
+        header["mode"] = json!("crossover");
+        header["plan"] = crossover::manifest();
+        header["seed"] = Value::Null;
+        header["source"] = json!([Source::Synthetic, Source::MaizeDevelopment]);
+        header["timing"] = json!("paired_host_end_to_end");
+        header["workers"] = json!(crossover::POOLS);
+        header["engine_workers"] = json!({"single":1, "pool":crossover::POOLS,
+            "metal_recovery":crossover::RECOVERY});
+        header["profiling"] = json!(false);
+    } else if config.mode == Mode::AsyncBatches {
         header["schema"] = json!("wavekernel-async-batches-v1");
         header["mode"] = json!("async_batches");
         header["depths"] = json!([1, 2]);
@@ -172,11 +196,21 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         Ok(false) => ExitCode::FAILURE,
         Err(reason) => {
             println!("{header}");
-            for work in config.plan() {
-                println!(
-                    "{}",
-                    json!({"type":"unavailable","workload":work,"reason":reason})
-                );
+            if config.mode == Mode::Crossover {
+                for cell in crossover::plan() {
+                    println!(
+                        "{}",
+                        json!({"type":"unavailable","workload":cell,
+                        "reason":cell.skip().unwrap_or(&reason)})
+                    );
+                }
+            } else {
+                for work in config.plan() {
+                    println!(
+                        "{}",
+                        json!({"type":"unavailable","workload":work,"reason":reason})
+                    );
+                }
             }
             eprintln!("{reason}");
             ExitCode::FAILURE
@@ -217,8 +251,25 @@ mod hardware {
     struct Hardware {
         single: CpuScorer,
         pool: CpuScorer,
+        pool_workers: usize,
+        other_pools: Vec<(usize, CpuScorer)>,
         metal: ExactScorer,
         variants: Vec<ExactScorer>,
+    }
+
+    impl crossover::PoolEngines for Hardware {
+        fn select_pool(&mut self, workers: usize) -> Result<(), String> {
+            if self.pool_workers != workers {
+                let (count, pool) = self
+                    .other_pools
+                    .iter_mut()
+                    .find(|(n, _)| *n == workers)
+                    .ok_or_else(|| format!("missing {workers}-worker pool"))?;
+                std::mem::swap(&mut self.pool_workers, count);
+                std::mem::swap(&mut self.pool, pool);
+            }
+            Ok(())
+        }
     }
 
     impl Hardware {
@@ -462,6 +513,67 @@ mod hardware {
         }
     }
 
+    fn run_crossover(
+        engines: &mut Hardware,
+        header: &mut Value,
+        verified: bool,
+    ) -> Result<bool, String> {
+        let gpu = engines.metal.gpu();
+        let (adapter, device) = gpu.limits();
+        header["adapter_limits"] = limits(adapter);
+        header["device_limits"] = limits(&device);
+        header["encoding"] = json!(gpu.extension());
+        header["lanes"] = json!(gpu.workgroup_size());
+        header["pairs_per_workgroup"] = json!(gpu.pairs_per_group());
+        let cold = header["cold_ns"].as_object_mut().unwrap();
+        let historical = cold.remove("pool").unwrap();
+        cold.insert(format!("pool_{}", engines.pool_workers), historical);
+        for workers in crossover::POOLS {
+            if workers == engines.pool_workers {
+                continue;
+            }
+            let start = Instant::now();
+            let pool = CpuScorer::new(workers).map_err(|e| e.to_string())?;
+            cold.insert(format!("pool_{workers}"), json!(start.elapsed().as_nanos()));
+            engines.other_pools.push((workers, pool));
+        }
+        println!("{header}");
+        // Queue replays behind the entire development sweep.
+        let mut queue: std::collections::VecDeque<_> = crossover::plan()
+            .into_iter()
+            .map(|cell| (cell, None))
+            .collect();
+        while let Some((cell, pool)) = queue.pop_front() {
+            if let Some(reason) = cell.skip() {
+                println!(
+                    "{}",
+                    json!({"type":"unavailable","workload":cell,"reason":reason})
+                );
+                continue;
+            }
+            let report = match crossover::measure(engines, cell, pool, verified) {
+                Ok(report) => report,
+                Err(reason) => {
+                    println!(
+                        "{}",
+                        json!({"type":"error","workload":cell,"reason":reason})
+                    );
+                    return Ok(false);
+                }
+            };
+            for row in report.records {
+                println!("{row}");
+            }
+            if !report.valid {
+                return Ok(false);
+            }
+            if pool.is_none() && !matches!(cell.case, crossover::Case::Control { .. }) {
+                queue.push_back((cell, Some(report.selected_pool)));
+            }
+        }
+        Ok(true)
+    }
+
     pub(super) fn execute(config: &Options, header: &mut Value) -> Result<bool, String> {
         let start = Instant::now();
         let single = CpuScorer::new(1).map_err(|e| e.to_string())?;
@@ -470,7 +582,11 @@ mod hardware {
         let pool = CpuScorer::new(config.workers).map_err(|e| e.to_string())?;
         let pool_ns = start.elapsed().as_nanos();
         let start = Instant::now();
-        let metal = if config.mode == Mode::PairsPerGroup {
+        let metal = if config.mode == Mode::Crossover {
+            let gpu = GpuScorer::with_extension(extension::Extension::TwoBit)
+                .map_err(|e| e.to_string())?;
+            ExactScorer::with_gpu(gpu, crossover::RECOVERY)
+        } else if config.mode == Mode::PairsPerGroup {
             let gpu =
                 GpuScorer::with_pairs_per_group(1, groups::LIMIT).map_err(|e| e.to_string())?;
             ExactScorer::with_gpu(gpu, config.workers)
@@ -499,9 +615,15 @@ mod hardware {
         let mut engines = Hardware {
             single,
             pool,
+            pool_workers: config.workers,
+            other_pools: vec![],
             metal,
             variants: Vec::new(),
         };
+        let eligible = config.verified && env!("WK_PROFILE") == "release";
+        if config.mode == Mode::Crossover {
+            return run_crossover(&mut engines, header, eligible);
+        }
         if config.mode == Mode::AsyncBatches {
             // Separate caches so the reference never retains the second buffer set.
             let start = Instant::now();
@@ -532,7 +654,6 @@ mod hardware {
             None
         };
         println!("{header}");
-        let eligible = config.verified && env!("WK_PROFILE") == "release";
         let mut valid = true;
         for work in config.plan() {
             let report = if config.mode == Mode::AsyncBatches {

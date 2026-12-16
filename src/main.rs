@@ -15,12 +15,14 @@ const HELP: &str = concat!(
        wavekernel bench --extensions [--workers N] [--parity-verified]
        wavekernel bench --pairs-per-group [--workers N] [--parity-verified]
        wavekernel bench --async-batches [--workers N] [--parity-verified]
+       wavekernel bench --crossover-plan
+       wavekernel bench --crossover [--parity-verified]
 
 Options:
   -h, --help     Print help
   -V, --version  Print version
 
-Demo and benchmarks require --features gpu,wfa2.
+Demo and timed benchmarks require --features gpu,wfa2.
   demo               Rank fixed maize candidates and show all minimum-cost ties
 
 Benchmarks write JSON Lines to stdout.
@@ -32,6 +34,8 @@ Benchmarks write JSON Lines to stdout.
   --extensions       Compare byte, word-wise byte and two-bit match extension
   --pairs-per-group  Compare 1, 2 and 4 pairs per 64 lanes at score limit 32
   --async-batches    Compare queue depths 1 and 2 for isolated and streamed batches
+  --crossover-plan   Print the WK15 screen and replay plan without hardware
+  --crossover        Screen CPU pools vs two-bit Metal, then replay on fresh inputs
   --workers N        CPU pool and recovery workers (default 4, minimum 2)
   --maize            Frozen development inputs instead of synthetic inputs
   --parity-verified  Enable release decisions after parity (full or kernel comparisons)"

@@ -1,5 +1,6 @@
 //! Paired host-latency trials. Generation, validation and reporting are untimed.
 pub mod capacity;
+pub mod crossover;
 pub mod extension;
 pub mod groups;
 pub mod profile;

@@ -69,7 +69,13 @@ type Sequences = (Vec<u8>, Vec<u8>);
 
 // SplitMix64, keyed by cell and row so a larger batch extends the same prefix.
 fn synthetic(length: usize, rate: u8, row: usize) -> Sequences {
-    let mut state = SEED ^ ((length as u64) << 40) ^ (u64::from(rate) << 32) ^ row as u64;
+    let state = SEED ^ ((length as u64) << 40) ^ (u64::from(rate) << 32) ^ row as u64;
+    generate(length, state, 1000, u64::from(rate))
+}
+
+// Ten event buckets (8 substitutions, 1 insertion, 1 deletion). Keep
+// WK07's draw modulus intact; WK15 uses 100,000 for integer basis points.
+pub(super) fn generate(length: usize, mut state: u64, modulus: u64, rate: u64) -> Sequences {
     let mut next = || {
         state = state.wrapping_add(0x9e3779b97f4a7c15);
         let mut z = state;
@@ -84,7 +90,7 @@ fn synthetic(length: usize, rate: u8, row: usize) -> Sequences {
         let base = b"ACGT"[i];
         query.push(base);
         // One event per original position at most. Never substitute a match.
-        match next() % 1000 / u64::from(rate) {
+        match next() % modulus / rate {
             0..=7 => candidate.push(b"ACGT"[(i + 1 + next() as usize % 3) % 4]),
             8 => candidate.extend([b"ACGT"[next() as usize % 4], base]),
             9 => {}
@@ -125,7 +131,7 @@ fn maize(work: Workload) -> Result<Vec<Sequences>, String> {
     Ok(data)
 }
 
-pub struct Inputs(Vec<Sequences>);
+pub struct Inputs(pub(super) Vec<Sequences>);
 
 impl Workload {
     pub fn unavailable(self) -> Option<&'static str> {

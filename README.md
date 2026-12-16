@@ -104,3 +104,9 @@ It measures isolated calls and eight-batch streams with one or two
 outstanding Metal submissions. Only stream throughput is eligible for
 `--parity-verified` decisions. The public scorers remain synchronous.
 
+Use `bench --crossover-plan` to inspect [WK15](docs/handoffs/WK15.md)
+without a GPU. `bench --crossover` screens inline WFA2 and pools of 2,
+4, 6, 8 and 10 against two-bit Metal, then repeats the frozen comparisons
+on fresh synthetic inputs. Recovery always uses four workers. Run release
+parity before adding `--parity-verified`.
+
