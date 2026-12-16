@@ -1,5 +1,6 @@
 //! Paired host-latency trials. Generation, validation and reporting are untimed.
 pub mod profile;
+pub mod widths;
 mod workload;
 
 use crate::{Batch, PairResult, Score};
@@ -158,6 +159,24 @@ fn spread(mut values: [f64; TRIALS]) -> Value {
     json!({"q1":values[2], "median":(values[4]+values[5])/2.0, "q3":values[7]})
 }
 
+// Ratios are numerator latency / denominator latency; lower latency wins.
+fn paired_winner(
+    ratios: &[f64; TRIALS],
+    eligible: bool,
+    numerator: &'static str,
+    denominator: &'static str,
+) -> &'static str {
+    if !eligible {
+        "inconclusive"
+    } else if ratios.iter().filter(|&&r| r > 1.05).count() >= 8 {
+        denominator
+    } else if ratios.iter().filter(|&&r| r < 1.0 / 1.05).count() >= 8 {
+        numerator
+    } else {
+        "inconclusive"
+    }
+}
+
 fn summary(latency: [[f64; 3]; TRIALS], eligible: bool, pairs: usize) -> Value {
     let stats = ENGINES.map(|engine| {
         let times = latency.map(|row| row[engine as usize]);
@@ -166,15 +185,7 @@ fn summary(latency: [[f64; 3]; TRIALS], eligible: bool, pairs: usize) -> Value {
     });
     let comparisons = [Single, Pool].map(|cpu| {
         let ratios = latency.map(|row| row[cpu as usize] / row[Metal as usize]);
-        let outcome = if !eligible {
-            "inconclusive"
-        } else if ratios.iter().filter(|&&r| r > 1.05).count() >= 8 {
-            "metal"
-        } else if ratios.iter().filter(|&&r| r < 1.0 / 1.05).count() >= 8 {
-            "cpu"
-        } else {
-            "inconclusive"
-        };
+        let outcome = paired_winner(&ratios, eligible, "cpu", "metal");
         json!({"cpu":cpu, "cpu_over_metal":ratios, "ratio":spread(ratios), "outcome":outcome})
     });
     json!({"engines":stats,"comparisons":comparisons})

@@ -7,9 +7,13 @@ mod orientation;
 use orientation::reverse_complement;
 use sha2::{Digest, Sha256};
 use std::{fmt::Write, fs, time::Duration};
-use wavekernel::bench::profile::Phases;
+use wavekernel::bench::{
+    profile::Phases,
+    widths::{CONTROL, LANES},
+};
 use wavekernel::cpu::CpuScorer;
 use wavekernel::fallback::{ExactBatch, ExactScorer};
+use wavekernel::gpu::GpuScorer;
 use wavekernel::{Batch, Pair, Score, minimum_ids};
 
 const SEED: u32 = 0x574b_3036;
@@ -24,18 +28,29 @@ fn sha256(text: &str) -> String {
 
 struct Parity {
     exact: ExactScorer,
+    variants: Vec<ExactScorer>,
     oracle: CpuScorer,
 }
 
 impl Parity {
     fn new() -> Self {
         let exact = ExactScorer::new(4).expect("parity incomplete: Metal and WFA2 required");
+        assert_eq!(exact.gpu().workgroup_size(), CONTROL);
+        let mut variants = vec![];
+        for lanes in LANES {
+            if lanes != CONTROL && exact.gpu().supports_workgroup_size(lanes) {
+                let gpu = GpuScorer::with_workgroup_size(lanes).unwrap();
+                assert_eq!(gpu.score_limit(), exact.score_limit());
+                variants.push(ExactScorer::with_gpu(gpu, 4).unwrap());
+            }
+        }
         println!(
             "Metal S={} seed={SEED:#x} WFA2 workers=1/4",
             exact.score_limit()
         );
         Self {
             exact,
+            variants,
             oracle: CpuScorer::new(1).unwrap(),
         }
     }
@@ -112,6 +127,22 @@ impl Parity {
         }
         if report.fallback_count == 0 {
             assert_eq!(report.fallback_elapsed, Duration::ZERO);
+        }
+        // The control has passed the bounded WFA2 check above. Require identical
+        // ordered raw classifications and independently check recovered costs.
+        for scorer in &mut self.variants {
+            let lanes = scorer.gpu().workgroup_size();
+            let actual = scorer
+                .score(&batch)
+                .unwrap_or_else(|e| fail(format!("{lanes} lanes: {e}")));
+            if actual.raw_gpu != report.raw_gpu
+                || actual.results != reference
+                || actual.gpu_completed != completed
+                || actual.fallback_count != report.fallback_count
+            {
+                fail(format!("parity or accounting failure at {lanes} lanes"));
+            }
+            println!("{name}: {lanes} lanes matched raw control and WFA2");
         }
         report
     }

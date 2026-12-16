@@ -10,6 +10,7 @@ const HELP: &str = concat!(
        wavekernel demo
        wavekernel bench (--smoke | --full) [--workers N] [--maize] [--parity-verified]
        wavekernel bench --profile-metal [--workers N]
+       wavekernel bench --workgroup-sizes [--workers N] [--parity-verified]
 
 Options:
   -h, --help     Print help
@@ -22,9 +23,10 @@ Benchmarks write JSON Lines to stdout.
   --smoke            Check the runner on three small workloads
   --full             Enumerate all batch sizes and workloads
   --profile-metal    Pair control and instrumented Metal on three fixed workloads
+  --workgroup-sizes  Compare 16, 32, 64 and 128 lanes against the 64-lane control
   --workers N        CPU pool and recovery workers (default 4, minimum 2)
   --maize            Frozen development inputs instead of synthetic inputs
-  --parity-verified  Enable decisions for a release --full run after WK06 parity"
+  --parity-verified  Enable release --full or --workgroup-sizes decisions after parity"
 );
 
 fn main() -> ExitCode {

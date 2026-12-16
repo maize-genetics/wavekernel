@@ -1,6 +1,7 @@
 mod common;
 
 use common::{cost, fixtures};
+use wavekernel::bench::widths::{CONTROL, LANES};
 use wavekernel::gpu::GpuScorer;
 use wavekernel::{Batch, Pair, PairResult, Score};
 
@@ -20,17 +21,35 @@ fn check(gpu: &mut GpuScorer, pairs: &[Pair<'_>], expected: &[Score]) {
     }
 }
 
+fn each_width(test: impl Fn(&mut GpuScorer)) {
+    let mut control = GpuScorer::new().unwrap();
+    assert_eq!(control.workgroup_size(), CONTROL);
+    for lanes in LANES {
+        if !control.supports_workgroup_size(lanes) {
+            eprintln!("skipping unsupported width {lanes}");
+            continue;
+        }
+        eprintln!("testing {lanes} lanes, S={}", control.score_limit());
+        if lanes == CONTROL {
+            test(&mut control);
+        } else {
+            let mut gpu = GpuScorer::with_workgroup_size(lanes).unwrap();
+            assert_eq!(gpu.workgroup_size(), lanes);
+            assert_eq!(gpu.score_limit(), control.score_limit());
+            test(&mut gpu);
+        }
+    }
+}
+
 #[test]
 fn hand_scores_and_independent_small_oracle() {
-    let mut gpu = GpuScorer::new().unwrap();
-    check(&mut gpu, &[], &[]);
     let mut pairs = vec![];
     let mut expected = vec![];
     for [id, a, b, value, _] in fixtures(include_str!("../testdata/golden/scores.tsv")) {
         pairs.push(Pair::new(id.parse().unwrap(), a.as_bytes(), b.as_bytes()).unwrap());
         expected.push(Score::Complete(value.parse().unwrap()));
     }
-    check(&mut gpu, &pairs, &expected);
+    let hand = (pairs, expected);
 
     // All ordered A/C pairs through length five, including both orientations.
     let words: Vec<Vec<u8>> = (1..64u32)
@@ -49,14 +68,17 @@ fn hand_scores_and_independent_small_oracle() {
             expected.push(Score::Complete(cost(a, b)));
         }
     }
-    check(&mut gpu, &pairs, &expected);
+    each_width(|gpu| {
+        check(gpu, &[], &[]);
+        check(gpu, &hand.0, &hand.1);
+        check(gpu, &pairs, &expected);
+    });
 }
 
 #[test]
 fn multiple_diagonals_per_lane_match_independent_dp() {
-    let mut gpu = GpuScorer::new().unwrap();
-    // Fixed, synthetic four-letter inputs. Scores above 32 span more than
-    // 64 diagonals, exercising strided updates and many ring-buffer wraps.
+    // Preserve the original 24 pairs and add wider cases that exercise
+    // strided updates even at 128 lanes.
     let mut seed = 0x574b_3035u32;
     let mut word = |len| -> Vec<u8> {
         (0..len)
@@ -66,23 +88,27 @@ fn multiple_diagonals_per_lane_match_independent_dp() {
             })
             .collect()
     };
-    let samples: Vec<_> = (0..24).map(|i| (word(72 + i), word(110 - i))).collect();
+    let mut samples: Vec<_> = (0..24).map(|i| (word(72 + i), word(110 - i))).collect();
+    samples.extend((0..8).map(|i| (word(144 + i), word(220 - i))));
     let mut pairs = vec![];
     let mut expected = vec![];
-    for (a, b) in &samples {
+    for (i, (a, b)) in samples.iter().enumerate() {
         let optimum = cost(a, b);
-        assert!(optimum > 32 && optimum <= gpu.score_limit());
+        assert!(optimum > if i < 24 { 32 } else { 64 });
         for (q, c) in [(a, b), (b, a)] {
             pairs.push(Pair::new(pairs.len() as u32, q, c).unwrap());
             expected.push(Score::Complete(optimum));
         }
     }
-    check(&mut gpu, &pairs, &expected);
+    each_width(|gpu| check(gpu, &pairs, &expected));
 }
 
 #[test]
 fn inclusive_bound_and_reused_buffers() {
-    let mut gpu = GpuScorer::new().unwrap();
+    each_width(check_bound_and_reuse);
+}
+
+fn check_bound_and_reuse(gpu: &mut GpuScorer) {
     let s = gpu.score_limit() as usize;
     eprintln!("inclusive GPU score limit S = {s}");
     let a = vec![b'A'; s + 1];
@@ -111,9 +137,9 @@ fn inclusive_bound_and_reused_buffers() {
         .collect();
     let expected: Vec<_> = cases.iter().map(|&(_, _, _, score)| score).collect();
     for _ in 0..3 {
-        check(&mut gpu, &pairs, &expected);
+        check(gpu, &pairs, &expected);
         check(
-            &mut gpu,
+            gpu,
             &[Pair::new(99, b"", b"").unwrap()],
             &[Score::Complete(0)],
         );
@@ -128,5 +154,5 @@ fn inclusive_bound_and_reused_buffers() {
     let mut scores = vec![Score::Complete(1); split.len()];
     split.push(Pair::new(u32::MAX, &a, &t).unwrap());
     scores.push(Score::OverLimit);
-    check(&mut gpu, &split, &scores);
+    check(gpu, &split, &scores);
 }

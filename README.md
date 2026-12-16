@@ -78,3 +78,8 @@ Use `bench --profile-metal` for the [WK09 paired replay](docs/handoffs/WK09.md).
 It compares ordinary and instrumented Metal on three fixed WK08 workloads
 and reports host phases and optional device timestamps without declaring a winner.
 
+Use `bench --workgroup-sizes` for the [WK10 lane comparison](docs/handoffs/WK10.md).
+It tests supported widths of 16, 32, 64 and 128 lanes with one pair per
+workgroup. After all-width parity passes, add `--parity-verified` for
+release decisions against the unchanged 64-lane default.
+

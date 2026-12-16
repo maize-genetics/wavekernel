@@ -53,7 +53,7 @@ pub struct GpuBatch(Transport<Receipt>);
 
 impl GpuBatch {
     pub fn new() -> Result<Self, GpuError> {
-        let (device, queue) = open(false)?;
+        let (device, queue, _) = open(false)?;
         Transport::new(
             device,
             queue,
@@ -102,7 +102,7 @@ struct Transport<R> {
     buffers: Option<Buffers>,
 }
 
-fn open(profiling: bool) -> Result<(wgpu::Device, wgpu::Queue), GpuError> {
+fn open(profiling: bool) -> Result<(wgpu::Device, wgpu::Queue, wgpu::Limits), GpuError> {
     if !cfg!(all(target_os = "macos", target_arch = "aarch64"))
         || !wgpu::Instance::enabled_backend_features().contains(wgpu::Backends::METAL)
     {
@@ -127,7 +127,8 @@ fn open(profiling: bool) -> Result<(wgpu::Device, wgpu::Queue), GpuError> {
         "chip/adapter: {} ({:?}), backend: {:?}",
         info.name, info.device_type, info.backend
     );
-    log_limits("adapter", &adapter.limits());
+    let adapter_limits = adapter.limits();
+    log_limits("adapter", &adapter_limits);
     let mut descriptor = wgpu::DeviceDescriptor::default();
     if profiling {
         descriptor.required_features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
@@ -135,7 +136,7 @@ fn open(profiling: bool) -> Result<(wgpu::Device, wgpu::Queue), GpuError> {
     let (device, queue) = block_on(adapter.request_device(&descriptor))
         .map_err(|e| GpuError::Device(e.to_string()))?;
     log_limits("device", &device.limits());
-    Ok((device, queue))
+    Ok((device, queue, adapter_limits))
 }
 
 impl<R: Pod> Transport<R> {

@@ -45,13 +45,18 @@ impl ExactScorer {
         Self::with_gpu(gpu, fallback_workers)
     }
 
-    fn with_gpu(gpu: GpuScorer, fallback_workers: usize) -> Result<Self, ExactError> {
+    /// Pair a precompiled scoring pipeline with the usual exact recovery path.
+    pub fn with_gpu(gpu: GpuScorer, fallback_workers: usize) -> Result<Self, ExactError> {
         let cpu = CpuScorer::new(fallback_workers).map_err(BatchError::Backend)?;
         Ok(Self { gpu, cpu })
     }
 
     pub fn score_limit(&self) -> u32 {
         self.gpu.score_limit()
+    }
+
+    pub fn gpu(&self) -> &GpuScorer {
+        &self.gpu
     }
 
     pub fn adapter_info(&self) -> wgpu::AdapterInfo {

@@ -3,13 +3,14 @@ use std::{
     ffi::OsString,
     process::{Command, ExitCode},
 };
-use wavekernel::bench::{self, Source, profile};
+use wavekernel::bench::{self, Source, profile, widths};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Smoke,
     Full,
     ProfileMetal,
+    WorkgroupSizes,
 }
 
 struct Options {
@@ -23,6 +24,7 @@ impl Options {
     fn plan(&self) -> Vec<bench::Workload> {
         match self.mode {
             Mode::ProfileMetal => profile::plan(),
+            Mode::WorkgroupSizes => widths::plan(),
             _ => bench::plan(self.source, self.mode == Mode::Full),
         }
     }
@@ -38,6 +40,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             "--smoke" if mode.is_none() => mode = Some(Mode::Smoke),
             "--full" if mode.is_none() => mode = Some(Mode::Full),
             "--profile-metal" if mode.is_none() => mode = Some(Mode::ProfileMetal),
+            "--workgroup-sizes" if mode.is_none() => mode = Some(Mode::WorkgroupSizes),
             "--workers" if workers.is_none() => {
                 workers = Some(args.next()?.to_str()?.parse().ok()?)
             }
@@ -49,8 +52,9 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
     let mode = mode?;
     let workers = workers.unwrap_or(4);
     if workers < 2
-        || (verified && mode != Mode::Full)
-        || (mode == Mode::ProfileMetal && source != Source::Synthetic)
+        || (verified && !matches!(mode, Mode::Full | Mode::WorkgroupSizes))
+        || (matches!(mode, Mode::ProfileMetal | Mode::WorkgroupSizes)
+            && source != Source::Synthetic)
     {
         return None;
     }
@@ -92,11 +96,21 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
             "rustflags":env!("WK_CARGO_ENCODED_RUSTFLAGS"),
             "gpu":cfg!(feature="gpu"),"wfa2":cfg!(feature="wfa2"),"maize":cfg!(feature="maize")}
     });
-    if config.mode == Mode::ProfileMetal {
-        header["schema"] = json!("wavekernel-metal-profile-v1");
-        header["mode"] = json!("profile_metal");
+    if matches!(config.mode, Mode::ProfileMetal | Mode::WorkgroupSizes) {
         header["source"] = json!([Source::Synthetic, Source::MaizeDevelopment]);
         header["timing"] = json!("paired_host_end_to_end");
+    }
+    if config.mode == Mode::WorkgroupSizes {
+        header["schema"] = json!("wavekernel-workgroup-sizes-v1");
+        header["mode"] = json!("workgroup_sizes");
+        header["requested_lanes"] = json!(widths::LANES);
+        header["control_lanes"] = json!(widths::CONTROL);
+        header["pairs_per_workgroup"] = json!(1);
+        header["encoding"] = json!("byte");
+        header["profiling"] = json!(false);
+    } else if config.mode == Mode::ProfileMetal {
+        header["schema"] = json!("wavekernel-metal-profile-v1");
+        header["mode"] = json!("profile_metal");
         header["timestamp_period_ns"] = Value::Null;
         header.as_object_mut().unwrap().remove("gpu_execution_ns");
     }
@@ -134,6 +148,7 @@ mod hardware {
         bench::{Engine, Engines, Output},
         cpu::CpuScorer,
         fallback::{ExactBatch, ExactScorer},
+        gpu::GpuScorer,
     };
 
     fn output(scored: ExactBatch) -> Output {
@@ -150,6 +165,70 @@ mod hardware {
         single: CpuScorer,
         pool: CpuScorer,
         metal: ExactScorer,
+        other_widths: Vec<ExactScorer>,
+    }
+
+    impl widths::WidthEngines for Hardware {
+        fn select_width(&mut self, lanes: u32) -> Result<(), String> {
+            if self.metal.gpu().workgroup_size() != lanes {
+                let next = self
+                    .other_widths
+                    .iter_mut()
+                    .find(|s| s.gpu().workgroup_size() == lanes)
+                    .ok_or_else(|| format!("no compiled pipeline for {lanes} lanes"))?;
+                std::mem::swap(&mut self.metal, next);
+            }
+            Ok(())
+        }
+    }
+
+    fn limits(l: &wgpu::Limits) -> Value {
+        json!({
+            "max_compute_workgroup_size_x":l.max_compute_workgroup_size_x,
+            "max_compute_invocations_per_workgroup":l.max_compute_invocations_per_workgroup,
+            "max_compute_workgroup_storage_size":l.max_compute_workgroup_storage_size,
+            "max_compute_workgroups_per_dimension":l.max_compute_workgroups_per_dimension,
+            "max_buffer_size":l.max_buffer_size,
+            "max_storage_buffer_binding_size":l.max_storage_buffer_binding_size
+        })
+    }
+
+    fn prepare_widths(
+        engines: &mut Hardware,
+        workers: usize,
+        header: &mut Value,
+    ) -> Result<Vec<u32>, String> {
+        let control = engines.metal.gpu();
+        let (adapter, device) = control.limits();
+        header["adapter_limits"] = limits(adapter);
+        header["device_limits"] = limits(&device);
+        let mut supported = vec![];
+        let mut skipped = vec![];
+        for lanes in widths::LANES {
+            if !control.supports_workgroup_size(lanes) {
+                skipped.push(json!({"lanes":lanes,"reason":"exceeds device workgroup limits"}));
+                continue;
+            }
+            if lanes != control.workgroup_size() {
+                let start = Instant::now();
+                let gpu = GpuScorer::with_workgroup_size(lanes).map_err(|e| e.to_string())?;
+                if gpu.adapter_info() != control.adapter_info()
+                    || gpu.limits() != control.limits()
+                    || gpu.score_limit() != control.score_limit()
+                    || gpu.workgroup_size() != lanes
+                {
+                    return Err(format!("inconsistent Metal configuration at {lanes} lanes"));
+                }
+                engines
+                    .other_widths
+                    .push(ExactScorer::with_gpu(gpu, workers).map_err(|e| e.to_string())?);
+                header["cold_ns"][format!("metal_{lanes}")] = json!(start.elapsed().as_nanos());
+            }
+            supported.push(lanes);
+        }
+        header["supported_lanes"] = json!(supported);
+        header["skipped"] = json!(skipped);
+        Ok(supported)
     }
 
     impl Engines for Hardware {
@@ -208,17 +287,24 @@ mod hardware {
         } else {
             None
         };
-        println!("{header}");
         let mut engines = Hardware {
             single,
             pool,
             metal,
+            other_widths: Vec::new(),
         };
-        let eligible =
-            config.mode == Mode::Full && config.verified && env!("WK_PROFILE") == "release";
+        let supported = if config.mode == Mode::WorkgroupSizes {
+            Some(prepare_widths(&mut engines, config.workers, header)?)
+        } else {
+            None
+        };
+        println!("{header}");
+        let eligible = config.verified && env!("WK_PROFILE") == "release";
         let mut valid = true;
         for work in config.plan() {
-            let report = if let Some(scorer) = &mut instrumented {
+            let report = if let Some(lanes) = &supported {
+                widths::measure(&mut engines, work, lanes, eligible)
+            } else if let Some(scorer) = &mut instrumented {
                 profile::measure(&mut engines, work, |batch, phases| {
                     scorer
                         .score_profiled(batch, phases)

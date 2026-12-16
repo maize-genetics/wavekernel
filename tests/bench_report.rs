@@ -6,7 +6,7 @@ use std::{
 };
 use wavekernel::{
     Batch, PairResult, Score,
-    bench::{Engine, Engines, Output, Source, TRIALS, measure, plan, profile},
+    bench::{Engine, Engines, Output, Source, TRIALS, measure, plan, profile, widths},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -28,6 +28,7 @@ struct Double {
     calls: usize,
     input: Option<usize>,
     scenario: Scenario,
+    lanes: u32,
 }
 
 impl Double {
@@ -38,7 +39,16 @@ impl Double {
             calls: 0,
             input: None,
             scenario,
+            lanes: widths::CONTROL,
         }
+    }
+}
+
+impl widths::WidthEngines for Double {
+    fn select_width(&mut self, lanes: u32) -> Result<(), String> {
+        assert!(!self.timing.get(), "pipeline selection leaked inside timer");
+        self.lanes = lanes;
+        Ok(())
     }
 }
 
@@ -60,6 +70,7 @@ impl Engines for Double {
         let micros = match engine {
             Engine::Single => 2000,
             Engine::Pool => 1000,
+            Engine::Metal if self.lanes == 32 => 250,
             Engine::Metal => 500,
         };
         self.time
@@ -344,6 +355,67 @@ fn metal_profile_pairs_identical_inputs_and_keeps_missing_timestamps_null() {
 }
 
 #[test]
+fn workgroup_replay_pairs_widths_and_rejects_incomplete_evidence() {
+    let work = widths::plan();
+    assert_eq!(
+        work.iter()
+            .map(|w| (w.source, w.length, w.edit_percent, w.pairs))
+            .collect::<Vec<_>>(),
+        [
+            (Source::Synthetic, Some(150), Some(1), 8192),
+            (Source::Synthetic, Some(150), Some(5), 8192),
+            (Source::Synthetic, Some(1000), Some(5), 8192),
+            (Source::MaizeDevelopment, Some(150), None, 32),
+            (Source::MaizeDevelopment, None, None, 256),
+        ]
+    );
+    let mut fake = Double::new(Scenario::Normal);
+    let records = widths::measure(&mut fake, work[3], &widths::LANES, true).unwrap();
+    assert_eq!(fake.calls, 1 + 4 * (2 + 8 * TRIALS));
+    assert_eq!(records.len(), 2 + 4 * TRIALS);
+    let mut previous = vec![];
+    for (trial, rows) in records[1..records.len() - 1].chunks_exact(4).enumerate() {
+        let mut order = vec![];
+        for (position, row) in rows.iter().enumerate() {
+            let lanes = row["lanes"].as_u64().unwrap() as u32;
+            order.push(lanes);
+            assert_eq!(row["position"], position);
+            assert_eq!(row["trial"], trial);
+            assert_eq!(row["repeats"], 8);
+            assert_eq!(
+                row["latency_ns"],
+                if lanes == 32 { 250_000.0 } else { 500_000.0 }
+            );
+            assert_eq!(row["checksum"], records[0]["checksum"]);
+        }
+        if trial % 2 == 1 {
+            assert!(order.iter().eq(previous.iter().rev()));
+        }
+        previous = order.clone();
+        order.sort_unstable();
+        assert_eq!(order, widths::LANES);
+    }
+    let summary = records.last().unwrap();
+    assert_eq!(summary["valid"], true);
+    assert_eq!(summary["eligible"], false);
+    assert_eq!(summary["statistics"][1]["ratio"]["median"], 2.0);
+    assert_eq!(summary["statistics"][1]["outcome"], "inconclusive");
+    assert_eq!(summary["statistics"][2]["outcome"], "baseline");
+    assert!(widths::measure(&mut fake, work[3], &[16, 32], true).is_err());
+    for scenario in [Scenario::WrongOrder, Scenario::Error, Scenario::AllMiss] {
+        let rows =
+            widths::measure(&mut Double::new(scenario), work[3], &[16, 32, 64], true).unwrap();
+        let summary = rows.last().unwrap();
+        assert_eq!(summary["eligible"], false);
+        assert_eq!(summary["valid"], scenario == Scenario::AllMiss);
+        assert_eq!(
+            summary["statistics"].is_null(),
+            scenario != Scenario::AllMiss
+        );
+    }
+}
+
+#[test]
 fn invalid_bench_arguments_are_usage_errors() {
     for args in [
         &["bench"][..],
@@ -353,6 +425,9 @@ fn invalid_bench_arguments_are_usage_errors() {
         &["bench", "--profile-metal", "--full"],
         &["bench", "--profile-metal", "--maize"],
         &["bench", "--profile-metal", "--parity-verified"],
+        &["bench", "--workgroup-sizes", "--maize"],
+        &["bench", "--workgroup-sizes", "--profile-metal"],
+        &["bench", "--workgroup-sizes", "--full"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
             .args(args)
@@ -366,6 +441,20 @@ fn invalid_bench_arguments_are_usage_errors() {
 #[cfg(not(all(feature = "gpu", feature = "wfa2")))]
 #[test]
 fn no_backends_means_unavailable_not_fake_timings() {
+    let widths = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
+        .args(["bench", "--workgroup-sizes"])
+        .output()
+        .unwrap();
+    assert!(!widths.status.success());
+    let rows: Vec<serde_json::Value> = String::from_utf8(widths.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows[0]["schema"], "wavekernel-workgroup-sizes-v1");
+    assert_eq!(rows.len(), 6);
+    assert!(rows[1..].iter().all(|row| row["type"] == "unavailable"));
+
     let profile = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
         .args(["bench", "--profile-metal"])
         .output()

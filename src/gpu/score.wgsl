@@ -1,4 +1,4 @@
-// LIMIT is supplied by the host from the granted workgroup storage.
+// The host supplies LIMIT from granted storage and LANES for this pipeline.
 struct RawScore {
     id: u32,
     status: u32,
@@ -15,8 +15,6 @@ var<workgroup> matches: array<Row, 3>;
 var<workgroup> deletions: array<Row, 2>;
 var<workgroup> insertions: array<Row, 2>;
 var<workgroup> finished: u32;
-
-const LANES = 64;
 
 @compute @workgroup_size(LANES)
 fn score(@builtin(workgroup_id) group: vec3<u32>,
