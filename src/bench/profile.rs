@@ -4,6 +4,15 @@ use crate::Batch;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+/// Actual copy lengths, including per-dispatch padding, not buffer capacities.
+#[derive(Default, Serialize)]
+pub struct Transfers {
+    pub input_bytes: u64,
+    pub base_bytes: u64,
+    pub score_bytes: u64,
+    pub timestamp_bytes: u64,
+}
+
 /// Totals across all scoring calls in a trial. The compute pass overlaps
 /// host time and is not another host phase. Recovery is in `fallback_ns`.
 #[derive(Default, Serialize)]
@@ -18,6 +27,9 @@ pub struct Phases {
     pub decoding_ns: u64,
     pub invalid_timestamp_count: usize,
     pub gpu_compute_ns: Option<u64>,
+    // WK12 emits these separately. Keep the WK09 phase schema unchanged.
+    #[serde(skip)]
+    pub transfers: Transfers,
 }
 
 pub fn plan() -> Vec<Workload> {
@@ -30,6 +42,34 @@ pub fn plan() -> Vec<Workload> {
                 .filter(|w| w.layout == "mixed" && w.pairs == 256),
         )
         .collect()
+}
+
+pub(super) fn sample(
+    engines: &mut impl Engines,
+    batch: &Batch<'_>,
+    oracle: &[crate::PairResult],
+    repeats: usize,
+    on: bool,
+    mut profiled: impl FnMut(&Batch<'_>, &mut Phases) -> Result<Output, String>,
+) -> Result<(Metrics, Option<Phases>), String> {
+    let limit = engines.score_limit();
+    let mut metrics = Metrics::default();
+    let mut phases = Phases::default();
+    for _ in 0..repeats {
+        let start = engines.now();
+        let output = if on {
+            profiled(batch, &mut phases)
+        } else {
+            engines.score(Metal, batch)
+        };
+        metrics.elapsed_ns += engines.now().duration_since(start).as_nanos() as u64;
+        metrics.repeats += 1;
+        metrics.check(Metal, output?, oracle, limit)?;
+    }
+    if metrics.elapsed_ns == 0 {
+        return Err("clock resolution insufficient".into());
+    }
+    Ok((metrics, on.then_some(phases)))
 }
 
 /// Use the ordinary Metal engine as the control. Both paths see the same
@@ -49,25 +89,8 @@ pub fn measure(
         "mock":mock,"optimal_costs":costs,"score_limit":limit}),
     ];
 
-    let mut sample = |on: bool, repeats: usize| -> Result<_, String> {
-        let mut metrics = Metrics::default();
-        let mut phases = Phases::default();
-        for _ in 0..repeats {
-            let start = engines.now();
-            let output = if on {
-                profiled(&batch, &mut phases)
-            } else {
-                engines.score(Metal, &batch)
-            };
-            metrics.elapsed_ns += engines.now().duration_since(start).as_nanos() as u64;
-            metrics.repeats += 1;
-            metrics.check(Metal, output?, &oracle, limit)?;
-        }
-        if metrics.elapsed_ns == 0 {
-            return Err("clock resolution insufficient".into());
-        }
-        Ok((metrics, on.then_some(phases)))
-    };
+    let mut sample =
+        |on: bool, repeats: usize| sample(engines, &batch, &oracle, repeats, on, &mut profiled);
     let mut fastest = u64::MAX;
     for on in [false, true, true, false] {
         let (warm, _) = sample(on, 1)?;

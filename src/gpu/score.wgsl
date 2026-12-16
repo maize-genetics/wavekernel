@@ -50,12 +50,7 @@ fn score(@builtin(workgroup_id) group: vec3<u32>,
                 }
             }
 
-            while x >= 0 && x < n && x - k < m {
-                if base_at(pair.query_offset + u32(x)) != base_at(pair.candidate_offset + u32(x - k)) {
-                    break;
-                }
-                x++;
-            }
+            x = extend(pair, x, k);
             deletions[s % 2][j] = del + 1;
             insertions[s % 2][j] = ins + 1;
             matches[s % 3][j] = x + 1;

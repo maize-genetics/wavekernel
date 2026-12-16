@@ -6,7 +6,10 @@ use std::{
 };
 use wavekernel::{
     Batch, PairResult, Score,
-    bench::{Engine, Engines, Output, Source, TRIALS, capacity, measure, plan, profile, widths},
+    bench::{
+        Engine, Engines, Output, Source, TRIALS, capacity, extension, measure, plan, profile,
+        widths,
+    },
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -30,6 +33,7 @@ struct Double {
     scenario: Scenario,
     lanes: u32,
     limit: u32,
+    extension: extension::Extension,
 }
 
 impl Double {
@@ -42,6 +46,7 @@ impl Double {
             scenario,
             lanes: widths::CONTROL,
             limit: 10,
+            extension: extension::Extension::Byte,
         }
     }
 }
@@ -58,6 +63,14 @@ impl capacity::CapacityEngines for Double {
     fn select_limit(&mut self, limit: u32) -> Result<(), String> {
         assert!(!self.timing.get(), "pipeline selection leaked inside timer");
         self.limit = limit;
+        Ok(())
+    }
+}
+
+impl extension::ExtensionEngines for Double {
+    fn select_extension(&mut self, variant: extension::Extension) -> Result<(), String> {
+        assert!(!self.timing.get());
+        self.extension = variant;
         Ok(())
     }
 }
@@ -82,6 +95,7 @@ impl Engines for Double {
             Engine::Pool => 1000,
             Engine::Metal if self.lanes == 32 => 250,
             Engine::Metal if self.limit == 32 => 250,
+            Engine::Metal if self.extension == extension::Extension::Word => 250,
             Engine::Metal => 500,
         };
         self.time
@@ -475,6 +489,69 @@ fn score_limits_pair_identical_inputs_and_account_for_recovery() {
 }
 
 #[test]
+fn extension_trials_separate_diagnostics_and_require_complete_timestamps() {
+    let work = extension::plan();
+    assert_eq!(work.len(), 4);
+    assert_eq!(work[0].layout, "identical");
+    assert_eq!(work[0].edit_percent, Some(0));
+    for scenario in [Scenario::Normal, Scenario::WrongRaw, Scenario::WrongOrder] {
+        let mut ordinary = Double::new(Scenario::Normal);
+        let mut diagnostic = ordinary.clone();
+        diagnostic.calls = 1;
+        diagnostic.scenario = scenario;
+        let rows = extension::measure(&mut ordinary, work[3], true, |variant, batch, phases| {
+            diagnostic.extension = variant;
+            phases.dispatches += 1;
+            phases.packing_ns += 100;
+            phases.transfers.base_bytes += if variant == extension::Extension::TwoBit {
+                64
+            } else {
+                256
+            };
+            if variant != extension::Extension::TwoBit {
+                *phases.gpu_compute_ns.get_or_insert(0) += 400;
+            }
+            diagnostic
+                .time
+                .set(diagnostic.time.get() + Duration::from_micros(100));
+            diagnostic.score(Engine::Metal, batch)
+        })
+        .unwrap();
+        assert_eq!(ordinary.input, diagnostic.input);
+        let summary = rows.last().unwrap();
+        assert_eq!(summary["eligible"], false);
+        assert_eq!(summary["valid"], scenario == Scenario::Normal);
+        if scenario != Scenario::Normal {
+            assert!(summary["statistics"].is_null());
+            continue;
+        }
+        assert_eq!(rows.len(), 2 + 6 * TRIALS);
+        let stats = &summary["statistics"];
+        assert_eq!(stats[1]["latency_ns"]["median"], 250_000.0);
+        assert_eq!(stats[1]["ratio"]["median"], 2.0);
+        assert_eq!(stats[1]["outcome"], "inconclusive");
+        assert_eq!(stats[1]["gpu_compute_ns"]["median"], 400.0);
+        assert!(stats[2]["gpu_compute_ns"].is_null());
+        assert_eq!(stats[2]["packing_ns"]["median"], 100.0);
+        for (i, row) in rows[1..rows.len() - 1].iter().enumerate() {
+            let on = (i / 6 + i % 6) % 2 == 1;
+            assert_eq!(row["profiling"], on);
+            assert_eq!(row["repeats"], 8);
+            if on {
+                let bytes = if row["extension"] == "two_bit" {
+                    64
+                } else {
+                    256
+                };
+                assert_eq!(row["transfers"]["base_bytes"], bytes * 8);
+            } else {
+                assert!(row["phases"].is_null() && row["transfers"].is_null());
+            }
+        }
+    }
+}
+
+#[test]
 fn invalid_bench_arguments_are_usage_errors() {
     for args in [
         &["bench"][..],
@@ -490,6 +567,9 @@ fn invalid_bench_arguments_are_usage_errors() {
         &["bench", "--score-limits", "--maize"],
         &["bench", "--score-limits", "--workgroup-sizes"],
         &["bench", "--score-limits", "--full"],
+        &["bench", "--extensions", "--maize"],
+        &["bench", "--extensions", "--score-limits"],
+        &["bench", "--extensions", "--profile-metal"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
             .args(args)
@@ -503,6 +583,20 @@ fn invalid_bench_arguments_are_usage_errors() {
 #[cfg(not(all(feature = "gpu", feature = "wfa2")))]
 #[test]
 fn no_backends_means_unavailable_not_fake_timings() {
+    let extensions = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
+        .args(["bench", "--extensions"])
+        .output()
+        .unwrap();
+    assert!(!extensions.status.success());
+    let rows: Vec<serde_json::Value> = String::from_utf8(extensions.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows[0]["schema"], "wavekernel-extensions-v1");
+    assert_eq!(rows.len(), 5);
+    assert!(rows[1..].iter().all(|row| row["type"] == "unavailable"));
+
     let limits = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
         .args(["bench", "--score-limits"])
         .output()

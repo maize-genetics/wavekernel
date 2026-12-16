@@ -3,6 +3,8 @@ mod common;
 use common::{cost, fixtures};
 use wavekernel::bench::{
     capacity::LIMITS,
+    extension::{Extension, VARIANTS},
+    profile::Phases,
     widths::{CONTROL, LANES},
 };
 use wavekernel::gpu::GpuScorer;
@@ -24,7 +26,7 @@ fn check(gpu: &mut GpuScorer, pairs: &[Pair<'_>], expected: &[Score]) {
     }
 }
 
-fn each_width(test: impl Fn(&mut GpuScorer)) {
+fn each_pipeline(test: impl Fn(&mut GpuScorer)) {
     let mut control = GpuScorer::new().unwrap();
     assert_eq!(control.workgroup_size(), CONTROL);
     for lanes in LANES {
@@ -41,6 +43,12 @@ fn each_width(test: impl Fn(&mut GpuScorer)) {
             assert_eq!(gpu.score_limit(), control.score_limit());
             test(&mut gpu);
         }
+    }
+    for extension in [Extension::Word, Extension::TwoBit] {
+        let mut gpu = GpuScorer::with_extension(extension).unwrap();
+        assert_eq!(gpu.extension(), extension);
+        assert_eq!(gpu.score_limit(), control.score_limit());
+        test(&mut gpu);
     }
 }
 
@@ -71,7 +79,7 @@ fn hand_scores_and_independent_small_oracle() {
             expected.push(Score::Complete(cost(a, b)));
         }
     }
-    each_width(|gpu| {
+    each_pipeline(|gpu| {
         check(gpu, &[], &[]);
         check(gpu, &hand.0, &hand.1);
         check(gpu, &pairs, &expected);
@@ -103,12 +111,52 @@ fn multiple_diagonals_per_lane_match_independent_dp() {
             expected.push(Score::Complete(optimum));
         }
     }
-    each_width(|gpu| check(gpu, &pairs, &expected));
+    each_pipeline(|gpu| check(gpu, &pairs, &expected));
 }
 
 #[test]
 fn inclusive_bound_and_reused_buffers() {
-    each_width(check_bound_and_reuse);
+    each_pipeline(check_bound_and_reuse);
+}
+
+#[test]
+fn profiled_transfers_count_copies_not_reused_buffer_sizes() {
+    for variant in VARIANTS {
+        let mut gpu = GpuScorer::with_extension_profiled(variant).unwrap();
+        let long = b"G".repeat(256);
+        check(
+            &mut gpu,
+            &[Pair::new(7, &long, &long).unwrap()],
+            &[Score::Complete(0)],
+        );
+        let batch = Batch::new(vec![
+            Pair::new(0, b"ACGTG", b"ACGTC").unwrap(),
+            Pair::new(2, b"", b"").unwrap(),
+        ])
+        .unwrap();
+        let mut phases = Phases::default();
+        for _ in 0..2 {
+            let scores = gpu.score_profiled(&batch, &mut phases).unwrap();
+            assert_eq!(scores[0].score, Score::Complete(1));
+            assert_eq!(scores[1].score, Score::Complete(0));
+        }
+        assert_eq!(phases.dispatches, 2);
+        let bytes = phases.transfers;
+        assert_eq!(bytes.input_bytes, 4 * 20);
+        assert_eq!(bytes.score_bytes, 4 * 12);
+        assert_eq!(
+            bytes.base_bytes,
+            if variant == Extension::TwoBit { 8 } else { 24 }
+        );
+        assert_eq!(
+            bytes.timestamp_bytes,
+            if gpu.timestamp_period_ns().is_some() {
+                32
+            } else {
+                0
+            }
+        );
+    }
 }
 
 #[test]

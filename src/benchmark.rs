@@ -3,7 +3,7 @@ use std::{
     ffi::OsString,
     process::{Command, ExitCode},
 };
-use wavekernel::bench::{self, Source, capacity, profile, widths};
+use wavekernel::bench::{self, Source, capacity, extension, profile, widths};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -12,6 +12,7 @@ enum Mode {
     ProfileMetal,
     WorkgroupSizes,
     ScoreLimits,
+    Extensions,
 }
 
 struct Options {
@@ -27,6 +28,7 @@ impl Options {
             Mode::ProfileMetal => profile::plan(),
             Mode::WorkgroupSizes => widths::plan(),
             Mode::ScoreLimits => capacity::plan(),
+            Mode::Extensions => extension::plan(),
             _ => bench::plan(self.source, self.mode == Mode::Full),
         }
     }
@@ -44,6 +46,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             "--profile-metal" if mode.is_none() => mode = Some(Mode::ProfileMetal),
             "--workgroup-sizes" if mode.is_none() => mode = Some(Mode::WorkgroupSizes),
             "--score-limits" if mode.is_none() => mode = Some(Mode::ScoreLimits),
+            "--extensions" if mode.is_none() => mode = Some(Mode::Extensions),
             "--workers" if workers.is_none() => {
                 workers = Some(args.next()?.to_str()?.parse().ok()?)
             }
@@ -55,11 +58,8 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
     let mode = mode?;
     let workers = workers.unwrap_or(4);
     if workers < 2
-        || (verified && !matches!(mode, Mode::Full | Mode::WorkgroupSizes | Mode::ScoreLimits))
-        || (matches!(
-            mode,
-            Mode::ProfileMetal | Mode::WorkgroupSizes | Mode::ScoreLimits
-        ) && source != Source::Synthetic)
+        || (verified && matches!(mode, Mode::Smoke | Mode::ProfileMetal))
+        || (!matches!(mode, Mode::Smoke | Mode::Full) && source != Source::Synthetic)
     {
         return None;
     }
@@ -101,7 +101,10 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
             "rustflags":env!("WK_CARGO_ENCODED_RUSTFLAGS"),
             "gpu":cfg!(feature="gpu"),"wfa2":cfg!(feature="wfa2"),"maize":cfg!(feature="maize")}
     });
-    if matches!(config.mode, Mode::ProfileMetal | Mode::WorkgroupSizes) {
+    if matches!(
+        config.mode,
+        Mode::ProfileMetal | Mode::WorkgroupSizes | Mode::Extensions
+    ) {
         header["source"] = json!([Source::Synthetic, Source::MaizeDevelopment]);
         header["timing"] = json!("paired_host_end_to_end");
     }
@@ -110,7 +113,15 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         header["encoding"] = json!("byte");
         header["profiling"] = json!(false);
     }
-    if config.mode == Mode::ScoreLimits {
+    if config.mode == Mode::Extensions {
+        header["schema"] = json!("wavekernel-extensions-v1");
+        header["mode"] = json!("extensions");
+        header["extensions"] = json!(extension::VARIANTS);
+        header["lanes"] = json!(widths::CONTROL);
+        header["pairs_per_workgroup"] = json!(1);
+        header["timestamp_period_ns"] = Value::Null;
+        header.as_object_mut().unwrap().remove("gpu_execution_ns");
+    } else if config.mode == Mode::ScoreLimits {
         header["schema"] = json!("wavekernel-score-limits-v1");
         header["mode"] = json!("score_limits");
         header["timing"] = json!("paired_host_end_to_end");
@@ -208,6 +219,72 @@ mod hardware {
         fn select_limit(&mut self, limit: u32) -> Result<(), String> {
             self.select(widths::CONTROL, limit)
         }
+    }
+
+    impl extension::ExtensionEngines for Hardware {
+        fn select_extension(&mut self, variant: extension::Extension) -> Result<(), String> {
+            if self.metal.gpu().extension() != variant {
+                let next = self
+                    .variants
+                    .iter_mut()
+                    .find(|s| s.gpu().extension() == variant)
+                    .ok_or_else(|| format!("no compiled pipeline for {variant:?}"))?;
+                std::mem::swap(&mut self.metal, next);
+            }
+            Ok(())
+        }
+    }
+
+    fn prepare_extensions(
+        engines: &mut Hardware,
+        workers: usize,
+        header: &mut Value,
+    ) -> Result<Vec<ExactScorer>, String> {
+        let control = engines.metal.gpu();
+        let (adapter, device) = control.limits();
+        header["adapter_limits"] = limits(adapter);
+        header["device_limits"] = limits(&device);
+        header["workgroup_storage_bytes"] = json!(control.workgroup_storage_bytes());
+        let mut profiled = Vec::new();
+        for variant in extension::VARIANTS {
+            for on in [false, true] {
+                if !on && variant == control.extension() {
+                    continue;
+                }
+                let start = Instant::now();
+                let gpu = if on {
+                    GpuScorer::with_extension_profiled(variant)
+                } else {
+                    GpuScorer::with_extension(variant)
+                }
+                .map_err(|e| e.to_string())?;
+                if gpu.adapter_info() != control.adapter_info()
+                    || gpu.limits() != control.limits()
+                    || gpu.score_limit() != control.score_limit()
+                    || gpu.workgroup_size() != control.workgroup_size()
+                    || gpu.extension() != variant
+                {
+                    return Err(format!("inconsistent Metal configuration for {variant:?}"));
+                }
+                let scorer = ExactScorer::with_gpu(gpu, workers).map_err(|e| e.to_string())?;
+                let elapsed = start.elapsed().as_nanos();
+                let suffix = if on { "_profiled" } else { "" };
+                let name = json!(variant);
+                header["cold_ns"][format!("metal_{}{suffix}", name.as_str().unwrap())] =
+                    json!(elapsed);
+                if on {
+                    let period = json!(scorer.timestamp_period_ns());
+                    if !profiled.is_empty() && period != header["timestamp_period_ns"] {
+                        return Err("inconsistent Metal timestamp support".into());
+                    }
+                    header["timestamp_period_ns"] = period;
+                    profiled.push(scorer);
+                } else {
+                    engines.variants.push(scorer);
+                }
+            }
+        }
+        Ok(profiled)
     }
 
     fn limits(l: &wgpu::Limits) -> Value {
@@ -359,6 +436,11 @@ mod hardware {
             metal,
             variants: Vec::new(),
         };
+        let mut extensions = if config.mode == Mode::Extensions {
+            Some(prepare_extensions(&mut engines, config.workers, header)?)
+        } else {
+            None
+        };
         let supported = if matches!(config.mode, Mode::WorkgroupSizes | Mode::ScoreLimits) {
             Some(prepare_variants(&mut engines, config, header)?)
         } else {
@@ -368,7 +450,14 @@ mod hardware {
         let eligible = config.verified && env!("WK_PROFILE") == "release";
         let mut valid = true;
         for work in config.plan() {
-            let report = if let Some(settings) = &supported {
+            let report = if let Some(profiled) = &mut extensions {
+                extension::measure(&mut engines, work, eligible, |variant, batch, phases| {
+                    profiled[variant as usize]
+                        .score_profiled(batch, phases)
+                        .map(output)
+                        .map_err(|e| e.to_string())
+                })
+            } else if let Some(settings) = &supported {
                 if config.mode == Mode::ScoreLimits {
                     capacity::measure(&mut engines, work, settings, eligible)
                 } else {

@@ -231,6 +231,7 @@ impl<R: Pod> Transport<R> {
         let inputs = bytemuck::cast_slice(&self.packed.inputs);
         let count = self.packed.inputs.len();
         let bytes = (count * size_of::<R>()) as u64;
+        trace.transfers(inputs.len() as u64, self.packed.bases.len() as u64, bytes);
         let buffers = self.buffers.as_ref().unwrap();
         let mut encoder = self.device.create_command_encoder(&Default::default());
         for (target, data) in [

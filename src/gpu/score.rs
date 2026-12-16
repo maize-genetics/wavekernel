@@ -4,6 +4,7 @@ use super::{
 };
 use crate::bench::{
     capacity::LIMITS,
+    extension::Extension,
     profile::Phases,
     widths::{CONTROL, LANES},
 };
@@ -71,20 +72,38 @@ impl GpuScorer {
 
     /// Experimental one-pair pipeline. Only the lane count and stride change.
     pub fn with_workgroup_size(lanes: u32) -> Result<Self, GpuError> {
-        Self::build(false, lanes, None)
+        Self::build(false, lanes, None, Extension::Byte)
     }
 
     /// Compile the same 64-lane shader with a fixed inclusive cost bound.
     pub fn with_score_limit(limit: u32) -> Result<Self, GpuError> {
-        Self::build(false, CONTROL, Some(limit))
+        Self::build(false, CONTROL, Some(limit), Extension::Byte)
+    }
+
+    /// Compile the selected host encoding and match loop as one configuration.
+    pub fn with_extension(extension: Extension) -> Result<Self, GpuError> {
+        Self::build(false, CONTROL, None, extension)
+    }
+
+    pub fn with_extension_profiled(extension: Extension) -> Result<Self, GpuError> {
+        Self::build(true, CONTROL, None, extension)
+    }
+
+    pub fn extension(&self) -> Extension {
+        self.transport.packed.extension
     }
 
     /// Request compute pass timestamps only when supported by the adapter.
     pub fn new_profiled() -> Result<Self, GpuError> {
-        Self::build(true, CONTROL, None)
+        Self::with_extension_profiled(Extension::Byte)
     }
 
-    fn build(profiling: bool, lanes: u32, requested: Option<u32>) -> Result<Self, GpuError> {
+    fn build(
+        profiling: bool,
+        lanes: u32,
+        requested: Option<u32>,
+        extension: Extension,
+    ) -> Result<Self, GpuError> {
         let (device, queue, adapter_limits) = open(profiling)?;
         let limits = device.limits();
         if !supports_width(lanes, &limits) {
@@ -105,11 +124,17 @@ impl GpuScorer {
                 "insufficient workgroup storage ({storage} bytes)"
             )));
         }
+        let extend = match extension {
+            Extension::Byte => include_str!("byte.wgsl"),
+            Extension::Word | Extension::TwoBit => include_str!("word.wgsl"),
+        };
+        let bits = if extension == Extension::TwoBit { 2 } else { 8 };
         let shader = format!(
-            "const LIMIT: i32 = {limit};\nconst LANES = {lanes};\n{}",
+            "const LIMIT: i32 = {limit};\nconst LANES = {lanes};\nconst BITS = {bits}u;\n{extend}\n{}",
             include_str!("score.wgsl")
         );
-        let transport = Transport::new(device, queue, "score", &shader)?;
+        let mut transport = Transport::new(device, queue, "score", &shader)?;
+        transport.packed.extension = extension;
         let timestamps = Timestamps::new(&transport.device, &transport.queue);
         transport.check_device()?;
         Ok(Self {

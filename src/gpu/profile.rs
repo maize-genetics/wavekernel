@@ -35,6 +35,7 @@ impl Timestamps {
 // Monomorphize away all clock reads and query commands on the ordinary path.
 pub(super) trait Trace {
     fn mark(&mut self, _phase: fn(&mut Phases) -> &mut u64) {}
+    fn transfers(&mut self, _inputs: u64, _bases: u64, _scores: u64) {}
     fn timestamps(&self) -> Option<&Timestamps> {
         None
     }
@@ -62,6 +63,16 @@ impl<'a> Timer<'a> {
 }
 
 impl Trace for Timer<'_> {
+    fn transfers(&mut self, inputs: u64, bases: u64, scores: u64) {
+        let bytes = &mut self.phases.transfers;
+        bytes.input_bytes += inputs;
+        bytes.base_bytes += bases;
+        bytes.score_bytes += scores;
+        if self.timestamps.is_some() {
+            bytes.timestamp_bytes += QUERY_BYTES;
+        }
+    }
+
     fn mark(&mut self, phase: fn(&mut Phases) -> &mut u64) {
         let now = Instant::now();
         *phase(self.phases) += now.duration_since(self.last).as_nanos() as u64;

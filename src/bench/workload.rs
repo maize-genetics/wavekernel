@@ -141,6 +141,7 @@ impl Workload {
         }
         match (self.source, self.layout, self.length, self.edit_percent) {
             (_, "mixed", None, None) => {}
+            (Source::Synthetic, "identical", Some(1000), Some(0)) => {}
             (Source::Synthetic, "grouped", Some(n), Some(rate)) if CELLS.contains(&(n, rate)) => {}
             (Source::MaizeDevelopment, "grouped", Some(150 | 1000), None) => {}
             _ => return Some("unsupported workload"),
@@ -182,6 +183,9 @@ impl Workload {
                             candidate[(j * 1000 / cost + i) % 1000] = b'T';
                         }
                         (query, candidate)
+                    } else if self.layout == "identical" {
+                        let (query, _) = synthetic(1000, 1, i);
+                        (query.clone(), query)
                     } else if let (Some(len), Some(rate)) = (self.length, self.edit_percent) {
                         synthetic(len, rate, i)
                     } else {

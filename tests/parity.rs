@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::{fmt::Write, fs, time::Duration};
 use wavekernel::bench::{
     capacity::LIMITS,
+    extension::Extension,
     profile::Phases,
     widths::{CONTROL, LANES},
 };
@@ -51,6 +52,11 @@ impl Parity {
                 assert_eq!(gpu.score_limit(), limit);
                 variants.push(ExactScorer::with_gpu(gpu, 4).unwrap());
             }
+        }
+        for extension in [Extension::Word, Extension::TwoBit] {
+            let gpu = GpuScorer::with_extension(extension).unwrap();
+            assert_eq!(gpu.score_limit(), exact.score_limit());
+            variants.push(ExactScorer::with_gpu(gpu, 4).unwrap());
         }
         println!(
             "Metal S={} seed={SEED:#x} WFA2 workers=1/4",
@@ -140,9 +146,10 @@ impl Parity {
         for scorer in &mut self.variants {
             let lanes = scorer.gpu().workgroup_size();
             let bound = scorer.score_limit();
+            let variant = format!("{lanes} lanes S={bound} {:?}", scorer.gpu().extension());
             let actual = scorer
                 .score(&batch)
-                .unwrap_or_else(|e| fail(format!("{lanes} lanes S={bound}: {e}")));
+                .unwrap_or_else(|e| fail(format!("{variant}: {e}")));
             let mut expected = reference.clone();
             let mut misses = 0;
             for r in &mut expected {
@@ -156,13 +163,58 @@ impl Parity {
                 || actual.gpu_completed != pairs.len() - misses
                 || actual.fallback_count != misses
             {
-                fail(format!(
-                    "parity or accounting failure at {lanes} lanes S={bound}"
-                ));
+                fail(format!("parity or accounting failure at {variant}"));
             }
-            println!("{name}: {lanes} lanes S={bound} matched WFA2, {misses} recovered");
+            println!("{name}: {variant} matched WFA2, {misses} recovered");
         }
         report
+    }
+}
+
+#[test]
+fn extension_offsets_tails_and_neighbors() {
+    let mut parity = Parity::new();
+    // Pack adjacent pairs without internal padding. An empty-sided spacer
+    // chooses the next query offset; its length then sets the candidate offset.
+    let mut data = vec![];
+    let mut pos = 0;
+    for q in 0..16 {
+        for c in 0..16 {
+            let len = 48 + (16 + c - q) % 16;
+            for mismatch in [None, Some(0), Some(15), Some(16), Some(len - 1)] {
+                let pad = (16 + q - pos % 16) % 16;
+                data.push((vec![if c % 2 == 0 { b'G' } else { b'A' }; pad], vec![]));
+                pos += pad;
+                assert_eq!((pos % 16, (pos + len) % 16), (q, c));
+                let query = b"ACGT".repeat(16)[..len].to_vec();
+                let mut candidate = query.clone();
+                if let Some(i) = mismatch {
+                    candidate[i] = if query[i] == b'G' { b'C' } else { b'G' };
+                }
+                data.push((query, candidate));
+                pos += 2 * len;
+            }
+        }
+    }
+    let pairs: Vec<_> = data
+        .iter()
+        .enumerate()
+        .map(|(i, (a, b))| Pair::new(u32::MAX - i as u32, a, b).unwrap())
+        .collect();
+    let scores = parity.check("extension-offsets", &pairs);
+    for (i, r) in scores.results.iter().skip(1).step_by(2).enumerate() {
+        assert_eq!(r.score, Score::Complete(u32::from(i % 5 != 0)));
+    }
+    // Exercise all final-word padding lengths on the same reused buffers.
+    let run = b"TGCA".repeat(32);
+    for n in 0..16 {
+        parity.check(
+            &format!("extension-tail-{n}"),
+            &[
+                Pair::new(7, &run[..n], b"").unwrap(),
+                Pair::new(1, &run, &run).unwrap(),
+            ],
+        );
     }
 }
 

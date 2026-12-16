@@ -88,3 +88,8 @@ It holds width at 64 lanes and measures inclusive limits 32, 64, 128 and
 288, including exact CPU recovery. Add `--parity-verified` only after
 all-limit parity passes. Ordinary scoring still uses the original bound.
 
+Use `bench --extensions` for the [WK12 match-loop comparison](docs/handoffs/WK12.md).
+It pairs ordinary and profiled runs of scalar bytes, word-wise bytes and
+two-bit DNA. Only ordinary latency counts toward `--parity-verified`
+decisions. The scalar byte loop remains the default.
+
