@@ -4,7 +4,8 @@ use std::{
     process::{Command, ExitCode},
 };
 use wavekernel::bench::{
-    self, Source, capacity, crossover, extension, groups, profile, selection, stream, widths,
+    self, Source, capacity, controls, crossover, extension, groups, profile, selection, stream,
+    widths,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -20,6 +21,8 @@ enum Mode {
     Crossover,
     CrossoverPlan,
     Selection,
+    PackedLimits,
+    MetalVariance,
 }
 
 struct Options {
@@ -61,6 +64,8 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             "--crossover" if mode.is_none() => mode = Some(Mode::Crossover),
             "--crossover-plan" if mode.is_none() => mode = Some(Mode::CrossoverPlan),
             "--selection" if mode.is_none() => mode = Some(Mode::Selection),
+            "--packed-limits" if mode.is_none() => mode = Some(Mode::PackedLimits),
+            "--metal-variance" if mode.is_none() => mode = Some(Mode::MetalVariance),
             "--workers" if workers.is_none() => {
                 workers = Some(args.next()?.to_str()?.parse().ok()?)
             }
@@ -72,16 +77,25 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
     let mode = mode?;
     if matches!(
         mode,
-        Mode::Crossover | Mode::CrossoverPlan | Mode::Selection
+        Mode::Crossover
+            | Mode::CrossoverPlan
+            | Mode::Selection
+            | Mode::PackedLimits
+            | Mode::MetalVariance
     ) && workers.is_some()
     {
         return None;
     }
-    let workers = workers.unwrap_or(if mode == Mode::Selection {
-        selection::WORKERS
-    } else {
-        4
-    });
+    let workers = workers.unwrap_or(
+        if matches!(
+            mode,
+            Mode::Selection | Mode::PackedLimits | Mode::MetalVariance
+        ) {
+            selection::WORKERS
+        } else {
+            4
+        },
+    );
     if workers < 2
         || (verified && matches!(mode, Mode::Smoke | Mode::ProfileMetal | Mode::CrossoverPlan))
         || (!matches!(mode, Mode::Smoke | Mode::Full) && source != Source::Synthetic)
@@ -149,7 +163,23 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         header["encoding"] = json!("byte");
         header["profiling"] = json!(false);
     }
-    if config.mode == Mode::Selection {
+    if matches!(config.mode, Mode::PackedLimits | Mode::MetalVariance) {
+        let variance = config.mode == Mode::MetalVariance;
+        header["schema"] = json!("wavekernel-controls-v1");
+        header["mode"] = json!(if variance {
+            "metal_variance"
+        } else {
+            "packed_limits"
+        });
+        header["plan"] = json!(controls::plan(variance));
+        header["requested"] = json!(controls::methods(variance));
+        header["seed"] = Value::Null;
+        header["timing"] = json!("paired_host_end_to_end");
+        header["engine_workers"]["metal_recovery"] = json!(crossover::RECOVERY);
+        header["lanes"] = json!(widths::CONTROL);
+        header["pairs_per_workgroup"] = json!(1);
+        header["warmups"] = json!(2);
+    } else if config.mode == Mode::Selection {
         header["schema"] = json!("wavekernel-selection-v1");
         header["mode"] = json!("selection");
         header["plan"] = json!(selection::plan());
@@ -214,7 +244,10 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         Ok(false) => ExitCode::FAILURE,
         Err(reason) => {
             println!("{header}");
-            if config.mode == Mode::Selection {
+            if matches!(
+                config.mode,
+                Mode::Selection | Mode::PackedLimits | Mode::MetalVariance
+            ) {
                 println!("{}", json!({"type":"unavailable","reason":reason}));
             } else if config.mode == Mode::Crossover {
                 for cell in crossover::plan() {
@@ -248,6 +281,7 @@ use hardware::execute;
 
 #[cfg(all(feature = "gpu", feature = "wfa2"))]
 mod hardware {
+    mod controls_run;
     use super::*;
     use std::time::Instant;
     use wavekernel::{
@@ -293,11 +327,18 @@ mod hardware {
     }
 
     impl Hardware {
-        fn select(&mut self, lanes: u32, limit: u32, pairs: u32) -> Result<(), String> {
+        fn select(
+            &mut self,
+            lanes: u32,
+            limit: u32,
+            pairs: u32,
+            extension: extension::Extension,
+        ) -> Result<(), String> {
             let matches = |s: &ExactScorer| {
                 s.gpu().workgroup_size() == lanes
                     && s.score_limit() == limit
                     && s.gpu().pairs_per_group() == pairs
+                    && s.gpu().extension() == extension
             };
             if !matches(&self.metal) {
                 let next = self
@@ -306,7 +347,7 @@ mod hardware {
                     .find(|s| matches(s))
                     .ok_or_else(|| {
                         format!(
-                            "no compiled pipeline for {lanes} lanes, S={limit}, {pairs} pairs/group"
+                            "no compiled pipeline for {lanes} lanes, S={limit}, {pairs} pairs/group, {extension:?}"
                         )
                     })?;
                 std::mem::swap(&mut self.metal, next);
@@ -317,19 +358,29 @@ mod hardware {
 
     impl widths::WidthEngines for Hardware {
         fn select_width(&mut self, lanes: u32) -> Result<(), String> {
-            self.select(lanes, self.metal.score_limit(), 1)
+            self.select(
+                lanes,
+                self.metal.score_limit(),
+                1,
+                extension::Extension::Byte,
+            )
         }
     }
 
     impl capacity::CapacityEngines for Hardware {
         fn select_limit(&mut self, limit: u32) -> Result<(), String> {
-            self.select(widths::CONTROL, limit, 1)
+            self.select(widths::CONTROL, limit, 1, extension::Extension::Byte)
         }
     }
 
     impl groups::GroupEngines for Hardware {
         fn select_pairs(&mut self, pairs: u32) -> Result<(), String> {
-            self.select(widths::CONTROL, groups::LIMIT, pairs)
+            self.select(
+                widths::CONTROL,
+                groups::LIMIT,
+                pairs,
+                extension::Extension::Byte,
+            )
         }
     }
 
@@ -605,7 +656,15 @@ mod hardware {
         let pool = CpuScorer::new(config.workers).map_err(|e| e.to_string())?;
         let pool_ns = start.elapsed().as_nanos();
         let start = Instant::now();
-        let metal = if matches!(config.mode, Mode::Crossover | Mode::Selection) {
+        let metal = if matches!(config.mode, Mode::PackedLimits | Mode::MetalVariance) {
+            let gpu = if config.mode == Mode::PackedLimits {
+                GpuScorer::with_extension_limit(extension::Extension::Byte, capacity::LIMITS[0])
+            } else {
+                GpuScorer::with_extension_limit(extension::Extension::TwoBit, capacity::CONTROL)
+            }
+            .map_err(|e| e.to_string())?;
+            ExactScorer::with_gpu(gpu, crossover::RECOVERY)
+        } else if matches!(config.mode, Mode::Crossover | Mode::Selection) {
             let gpu = match GpuScorer::with_extension(extension::Extension::TwoBit) {
                 Ok(gpu) => gpu,
                 Err(error @ GpuError::Unavailable(_)) => return Err(error.to_string()),
@@ -656,6 +715,9 @@ mod hardware {
             variants: Vec::new(),
         };
         let eligible = config.verified && env!("WK_PROFILE") == "release";
+        if matches!(config.mode, Mode::PackedLimits | Mode::MetalVariance) {
+            return controls_run::execute(&mut engines, header, config.mode == Mode::MetalVariance);
+        }
         if config.mode == Mode::Crossover {
             return run_crossover(&mut engines, header, eligible);
         }

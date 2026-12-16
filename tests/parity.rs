@@ -50,9 +50,14 @@ impl Parity {
         }
         for limit in LIMITS {
             if limit != exact.score_limit() && exact.gpu().supports_score_limit(limit) {
-                let gpu = GpuScorer::with_score_limit(limit).unwrap();
-                assert_eq!(gpu.score_limit(), limit);
-                variants.push(ExactScorer::with_gpu(gpu, 4).unwrap());
+                for encoding in [Extension::Byte, Extension::TwoBit] {
+                    let gpu = GpuScorer::with_extension_limit(encoding, limit).unwrap();
+                    assert_eq!(gpu.score_limit(), limit);
+                    assert_eq!(gpu.extension(), encoding);
+                    assert_eq!(gpu.workgroup_size(), CONTROL);
+                    assert_eq!(gpu.pairs_per_group(), 1);
+                    variants.push(ExactScorer::with_gpu(gpu, 4).unwrap());
+                }
             }
         }
         for extension in [Extension::Word, Extension::TwoBit] {

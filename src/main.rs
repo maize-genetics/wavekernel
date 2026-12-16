@@ -18,6 +18,8 @@ const HELP: &str = concat!(
        wavekernel bench --crossover-plan
        wavekernel bench --crossover [--parity-verified]
        wavekernel bench --selection [--parity-verified]
+       wavekernel bench --packed-limits [--parity-verified]
+       wavekernel bench --metal-variance [--parity-verified]
 
 Options:
   -h, --help     Print help
@@ -38,6 +40,8 @@ Benchmarks write JSON Lines to stdout.
   --crossover-plan   Print the WK15 screen and replay plan without hardware
   --crossover        Screen CPU pools vs two-bit Metal, then replay on fresh inputs
   --selection        Evaluate frozen routing against three fixed backends on M5
+  --packed-limits    Compare bytes and two-bit DNA at four bounds vs ten workers
+  --metal-variance   Pair initial and sustained controls with 60 s of Metal load
   --workers N        CPU pool and recovery workers (default 4, minimum 2)
   --maize            Frozen development inputs instead of synthetic inputs
   --parity-verified  Enable release decisions after parity (full or kernel comparisons)"

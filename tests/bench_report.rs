@@ -7,8 +7,8 @@ use std::{
 use wavekernel::{
     Batch, PairResult, Score,
     bench::{
-        Engine, Engines, Output, Source, TRIALS, capacity, crossover, extension, groups, measure,
-        plan, profile, selection, stream, widths,
+        Engine, Engines, Output, Source, TRIALS, capacity, controls, crossover, extension, groups,
+        measure, plan, profile, selection, stream, widths,
     },
 };
 
@@ -198,6 +198,65 @@ impl capacity::CapacityEngines for Double {
         assert!(!self.timing.get(), "pipeline selection leaked inside timer");
         self.limit = limit;
         Ok(())
+    }
+}
+
+impl controls::ControlEngines for Double {
+    fn select_pipeline(
+        &mut self,
+        encoding: extension::Extension,
+        limit: u32,
+    ) -> Result<(), String> {
+        assert!(!self.timing.get());
+        self.extension = encoding;
+        self.limit = limit;
+        Ok(())
+    }
+}
+
+#[test]
+fn fixed_controls_cross_bounds_without_mixing_diagnostics() {
+    let matrix = controls::plan(false);
+    let variance = controls::plan(true);
+    assert_eq!(matrix.len(), 9);
+    assert_eq!(variance.len(), 3);
+    assert_eq!(
+        serde_json::json!(matrix[1..3]),
+        serde_json::json!(variance[..2])
+    );
+    let methods = controls::methods(false);
+    assert_eq!(methods.len(), 9);
+    assert_eq!(controls::methods(true)[1], controls::BASELINE);
+    let mut small = matrix[5];
+    small.cell.pairs = 32;
+    let crossover::Case::Control { workload } = &mut small.cell.case else {
+        panic!()
+    };
+    workload.pairs = 32;
+    let run = |scenario| {
+        let mut fake = Double::new(scenario);
+        fake.limit = capacity::CONTROL;
+        controls::measure(&mut fake, small, &methods, |_, _| {
+            panic!("profiling in WK20")
+        })
+    };
+    let rows = run(Scenario::Normal).unwrap();
+    assert_eq!(rows.len(), 1 + TRIALS * 9);
+    for trial in rows[1..].chunks_exact(9) {
+        for (position, row) in trial.iter().enumerate() {
+            assert_eq!(row["position"], position);
+            assert!(row["phases"].is_null());
+            let misses = if row["method"]["limit"] == 32 { 16 } else { 0 };
+            assert_eq!(row["metrics"]["fallback_count"], misses);
+        }
+    }
+    for scenario in [
+        Scenario::WrongRaw,
+        Scenario::WrongOrder,
+        Scenario::WrongFinal,
+        Scenario::Error,
+    ] {
+        assert!(run(scenario).is_err());
     }
 }
 
@@ -838,6 +897,9 @@ fn invalid_bench_arguments_are_usage_errors() {
         &["bench", "--selection", "--workers", "4"],
         &["bench", "--selection", "--maize"],
         &["bench", "--selection", "--crossover"],
+        &["bench", "--packed-limits", "--workers", "4"],
+        &["bench", "--metal-variance", "--maize"],
+        &["bench", "--packed-limits", "--metal-variance"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
             .args(args)
@@ -851,6 +913,22 @@ fn invalid_bench_arguments_are_usage_errors() {
 #[cfg(not(all(feature = "gpu", feature = "wfa2")))]
 #[test]
 fn no_backends_means_unavailable_not_fake_timings() {
+    for mode in ["--packed-limits", "--metal-variance"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
+            .args(["bench", mode])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let rows: Vec<serde_json::Value> = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["engine_workers"]["pool"], 10);
+        assert_eq!(rows[0]["engine_workers"]["metal_recovery"], 4);
+        assert_eq!(rows[1]["type"], "unavailable");
+    }
     let selection = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
         .args(["bench", "--selection", "--parity-verified"])
         .output()

@@ -69,6 +69,11 @@ loci. The two founders tied at 35 loci with centered 150 bp windows and
 16 with the full 1 kb windows. Check the frozen inputs and replay
 the results headlessly with `python3 -B tools/test_wk16.py`.
 
+[WK24](docs/handoffs/WK24.md) adds separate query-to-many groups with
+nested short and full windows. Run `python3 -B tools/test_wk24.py` to
+check the splits and `cargo test --locked --release --features wfa2 --example wk24`
+to replay every development cost and tied minimum. Confirmation is reserved for WK29.
+
 ## Benchmarks
 
 Check the [WK07 report format and comparison rule](docs/handoffs/WK07.md)
@@ -124,4 +129,11 @@ Use `bench --selection` for the [WK19 M5 comparison](docs/handoffs/WK19.md).
 It times a frozen rule against inline WFA2, ten workers and two-bit Metal.
 Run release parity before adding `--parity-verified`. Replay the retained
 evidence without a GPU with `python3 -B tools/test_wk19.py`.
+
+Use `bench --packed-limits` for the [WK20](docs/handoffs/WK20.md)
+byte/two-bit by score-limit sweep. [WK21](docs/handoffs/WK21.md)'s
+`bench --metal-variance` pairs ordinary and profiled calls before and
+after 60 seconds of Metal load. Both use ten-worker WFA2 and four recovery
+workers. Follow the handoffs for parity, host labels and independent launches.
+Replay both pilots headlessly with `python3 -B tools/test_wk_controls.py`.
 

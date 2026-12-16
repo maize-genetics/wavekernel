@@ -105,6 +105,11 @@ impl GpuScorer {
         Self::build(false, CONTROL, None, extension, 1)
     }
 
+    /// Experimental synchronous, single-pair pipeline with an inclusive bound.
+    pub fn with_extension_limit(extension: Extension, limit: u32) -> Result<Self, GpuError> {
+        Self::build(false, CONTROL, Some(limit), extension, 1)
+    }
+
     pub fn with_extension_profiled(extension: Extension) -> Result<Self, GpuError> {
         Self::build(true, CONTROL, None, extension, 1)
     }
