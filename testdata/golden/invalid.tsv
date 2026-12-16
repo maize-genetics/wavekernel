@@ -1,0 +1,7 @@
+id	query	candidate	side	offset
+9	ACNT	ACGT	query	2
+1	ACGT	AcGT	candidate	1
+13	-AG	AG	query	0
+2	A	AU	candidate	1
+87	A C	AC	query	1
+6		RY	candidate	0
