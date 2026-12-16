@@ -30,6 +30,10 @@ name = "gpu_score"
 required-features = ["gpu"]
 
 [[test]]
+name = "parity"
+required-features = ["gpu", "wfa2", "maize"]
+
+[[test]]
 name = "reference"
 required-features = ["wfa2"]
 
