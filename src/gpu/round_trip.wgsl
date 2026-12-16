@@ -1,11 +1,3 @@
-struct Input {
-    id: u32,
-    query_offset: u32,
-    query_len: u32,
-    candidate_offset: u32,
-    candidate_len: u32,
-}
-
 struct Receipt {
     id: u32,
     query_len: u32,
@@ -15,17 +7,13 @@ struct Receipt {
     status: u32,
 }
 
-@group(0) @binding(0) var<storage, read> inputs: array<Input>;
-@group(0) @binding(1) var<storage, read> bases: array<u32>;
 @group(0) @binding(2) var<storage, read_write> results: array<Receipt>;
 
 // FNV-1a over the original ASCII bytes, not the final word's padding.
 fn checksum(offset: u32, length: u32) -> u32 {
     var hash = 0x811c9dc5u;
     for (var i = 0u; i < length; i++) {
-        let pos = offset + i;
-        let base = (bases[pos / 4u] >> (8u * (pos % 4u))) & 255u;
-        hash = (hash ^ base) * 0x01000193u;
+        hash = (hash ^ base_at(offset + i)) * 0x01000193u;
     }
     return hash;
 }

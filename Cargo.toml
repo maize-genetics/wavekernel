@@ -26,6 +26,10 @@ name = "gpu_batch"
 required-features = ["gpu"]
 
 [[test]]
+name = "gpu_score"
+required-features = ["gpu"]
+
+[[test]]
 name = "reference"
 required-features = ["wfa2"]
 
