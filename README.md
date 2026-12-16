@@ -59,6 +59,11 @@ and marks every minimum. This compares fixed windows, not ancestry or
 haplotype identity. It does not score the holdout; see the
 [separate parity-gated evaluation](docs/poc/wavekernel-benchmark.md#reproduce).
 
+[WK16](docs/handoffs/WK16.md) compares B97 and Ki11 at 48 new evaluation
+loci. The two founders tied at 35 loci with centered 150 bp windows and
+16 with the full 1 kb windows. Check the frozen inputs and replay
+the results headlessly with `python3 -B tools/test_wk16.py`.
+
 ## Benchmarks
 
 Check the [WK07 report format and comparison rule](docs/handoffs/WK07.md)
