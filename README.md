@@ -74,6 +74,14 @@ nested short and full windows. Run `python3 -B tools/test_wk24.py` to
 check the splits and `cargo test --locked --release --features wfa2 --example wk24`
 to replay every development cost and tied minimum. Confirmation is reserved for WK29.
 
+[WK25](docs/handoffs/WK25.md) found a unique short-window winner that
+lost at full length. [WK26](docs/handoffs/WK26.md) instead prunes only
+proven nonwinners, preserving the exact minimum and every tied ID.
+Run `cargo run --locked --release --features wfa2 --example wk_rank`
+for synthetic and development groups, or `python3 -B tools/test_wk_rank.py`
+to replay the shared CPU/Metal pilot without hardware. This minimum-only
+experiment does not change all-score behavior.
+
 ## Benchmarks
 
 Check the [WK07 report format and comparison rule](docs/handoffs/WK07.md)

@@ -50,3 +50,7 @@ required-features = ["gpu", "wfa2"]
 [[example]]
 name = "wk16"
 required-features = ["gpu", "wfa2"]
+
+[[example]]
+name = "wk_rank"
+required-features = ["wfa2"]

@@ -15,6 +15,8 @@ pub mod fallback;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod panel;
+#[cfg(feature = "wfa2")]
+pub mod rank;
 
 fn digest(hash: sha2::Sha256) -> String {
     use sha2::Digest;

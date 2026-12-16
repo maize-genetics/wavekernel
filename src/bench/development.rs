@@ -1,9 +1,10 @@
-//! WK24's pre-scoring lock. No split or file argument by design.
+//! WK24's pre-scoring locks. No caller-supplied paths or confirmation reader.
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, error::Error, fs};
 
 const DEVELOPMENT: &str = "b11a37d99cdf2da1d59a7f88bae61d04c3b4bb14a19ca085b88782380fd6e1b6";
+const EVALUATION: &str = "1d84ed634e7ffc465a1c1638b5ebb9e4f8acf6b62bfa842029c67bae4d834eec";
 
 #[derive(Deserialize)]
 struct Sequence {
@@ -36,9 +37,18 @@ pub struct WindowGroup {
 }
 
 pub fn groups() -> Result<Vec<WindowGroup>, Box<dyn Error>> {
-    let text = fs::read_to_string("testdata/golden/maize-v3/panel/development.jsonl")?;
-    if crate::digest(Sha256::new_with_prefix(text.as_bytes())) != DEVELOPMENT {
-        return Err("WK24 development manifest differs from the pre-scoring lock".into());
+    locked("development", DEVELOPMENT)
+}
+
+/// Intermediate evaluation only for the frozen WK25/26 protocols.
+pub fn evaluation_groups() -> Result<Vec<WindowGroup>, Box<dyn Error>> {
+    locked("evaluation", EVALUATION)
+}
+
+fn locked(split: &str, expected: &str) -> Result<Vec<WindowGroup>, Box<dyn Error>> {
+    let text = fs::read_to_string(format!("testdata/golden/maize-v3/panel/{split}.jsonl"))?;
+    if crate::digest(Sha256::new_with_prefix(text.as_bytes())) != expected {
+        return Err(format!("WK24 {split} manifest differs from the pre-scoring lock").into());
     }
     let groups = text
         .lines()

@@ -31,10 +31,10 @@ impl fmt::Display for CpuError {
 impl Error for CpuError {}
 
 /// An owning, thread-confined handle. No native pointer crosses a thread boundary.
-struct Aligner(NonNull<wfa::wavefront_aligner_t>);
+pub(crate) struct Aligner(NonNull<wfa::wavefront_aligner_t>);
 
 impl Aligner {
-    fn new() -> Result<Self, CpuError> {
+    pub(crate) fn new() -> Result<Self, CpuError> {
         // SAFETY: copy the library's initialized defaults; never modify the global.
         let mut attr = unsafe { wfa::wavefront_aligner_attr_default };
         attr.distance_metric = wfa::distance_metric_t_gap_affine;
@@ -54,7 +54,31 @@ impl Aligner {
             .ok_or(CpuError::Allocation)
     }
 
-    fn align(&mut self, pair: &Pair) -> Result<PairResult, CpuError> {
+    /// Ranking only. In WFA2 2.3.5 wavefront_unialign probes the step
+    /// limit *before* extending that score, so allow scores 0 through S.
+    pub(crate) fn bounded(&mut self, pair: &Pair, limit: u32) -> Result<PairResult, CpuError> {
+        const MAX_STEPS_REACHED: i32 = -100; // wfa.h; not exported by bindgen
+        let Ok(steps) = i32::try_from(limit.saturating_add(1)) else {
+            return self.align(pair);
+        };
+        // SAFETY: exclusive handle; restore the pinned unlimited default
+        // even on failure. align starts a fresh alignment, never a resume.
+        unsafe { wfa::wavefront_aligner_set_max_alignment_steps(self.0.as_ptr(), steps) };
+        let result = self.align(pair);
+        unsafe { wfa::wavefront_aligner_set_max_alignment_steps(self.0.as_ptr(), i32::MAX) };
+        match result {
+            Err(CpuError::Alignment {
+                id,
+                status: MAX_STEPS_REACHED,
+            }) => Ok(PairResult {
+                id,
+                score: Score::OverLimit,
+            }),
+            other => other,
+        }
+    }
+
+    pub(crate) fn align(&mut self, pair: &Pair) -> Result<PairResult, CpuError> {
         let (id, a, b) = (pair.id(), pair.query(), pair.candidate());
         // Leave room for padding, diagonal indices and the gap-open penalty
         // in WFA2's signed int arithmetic, not just the two argument lengths.

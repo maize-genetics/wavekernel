@@ -26,6 +26,39 @@ use wavekernel::{Batch, Pair, Score, minimum_ids};
 const SEED: u32 = 0x574b_3036;
 
 #[test]
+fn fixed_minimum_matches_exhaustive_wfa2_and_cpu_misses() {
+    let mut cpu = CpuScorer::new(1).unwrap();
+    let mut ranker = wavekernel::rank::Ranker::new().unwrap();
+    let mut gpu = GpuScorer::with_extension_limit(Extension::TwoBit, 64).unwrap();
+    let query = [b'A'; 128];
+    for edits in [
+        [70, 63, 64, 65, 63],
+        [70, 69, 65, 66, 65],
+        [0, 65, 0, 1, 64],
+    ] {
+        let candidates = edits.map(|n| {
+            let mut c = query;
+            c[..n].fill(b'T');
+            c
+        });
+        let mut pairs: Vec<_> = candidates
+            .iter()
+            .enumerate()
+            .map(|(i, c)| Pair::new(99 - i as u32, &query, c).unwrap())
+            .collect();
+        for _ in 0..2 {
+            let group = Batch::new(pairs.clone()).unwrap();
+            let oracle = cpu.score(&group).unwrap();
+            let fixed = ranker.fixed(&group, 64).unwrap();
+            assert_eq!(fixed.ids, minimum_ids(&oracle).unwrap());
+            assert_eq!(fixed.cost, *edits.iter().min().unwrap() as u32);
+            assert_eq!(ranker.metal(&group, &mut gpu).unwrap(), fixed);
+            pairs.reverse();
+        }
+    }
+}
+
+#[test]
 fn adaptive_all_score_arms_match_inline_wfa2() {
     let mut single = CpuScorer::new(1).unwrap();
     let mut pool = CpuScorer::new(10).unwrap();

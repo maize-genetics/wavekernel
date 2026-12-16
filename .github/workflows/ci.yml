@@ -31,8 +31,13 @@ jobs:
       - run: python3 -B tools/test_wk_controls.py
       - run: python3 -B tools/test_wk_adaptive.py
       - run: python3 -B tools/test_wk24.py
+      - run: python3 -B tools/test_wk_rank.py
       - run: cargo test --locked --release --features wfa2 --lib --test reference
-      - run: cargo test --locked --release --features wfa2 --example wk24
+      - run: cargo test --locked --release --features wfa2 --example wk24 --example wk_rank
+      - name: Replay a fresh CPU ranking run on development
+        run: |
+          cargo run --locked --release --features wfa2 --example wk_rank > "$RUNNER_TEMP/rank.jsonl"
+          python3 -B tools/wk_rank.py "$RUNNER_TEMP/rank.jsonl"
       - run: cargo test --locked --release --features maize --example maize_flanks
 
   gpu-host:
