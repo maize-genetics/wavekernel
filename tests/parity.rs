@@ -7,6 +7,7 @@ mod orientation;
 use orientation::reverse_complement;
 use sha2::{Digest, Sha256};
 use std::{fmt::Write, fs, time::Duration};
+use wavekernel::bench::profile::Phases;
 use wavekernel::cpu::CpuScorer;
 use wavekernel::fallback::{ExactBatch, ExactScorer};
 use wavekernel::{Batch, Pair, Score, minimum_ids};
@@ -144,6 +145,41 @@ fn empty_fixtures_and_development_controls() {
     let controls = parity.check("development", &pairs);
     assert_eq!(controls.gpu_completed, pairs.len());
     assert_eq!(controls.results, expected);
+}
+
+#[test]
+fn profiling_preserves_order_scores_and_recovery_across_dispatches() {
+    let mut control = ExactScorer::new(4).unwrap();
+    let mut profiled = ExactScorer::new_profiled(4).unwrap();
+    assert_eq!(control.score_limit(), profiled.score_limit());
+    assert_eq!(control.timestamp_period_ns(), None);
+    let long = vec![b'A'; control.score_limit() as usize + 1];
+    let mut pairs = vec![
+        Pair::new(42, b"AC", b"AG").unwrap(),
+        Pair::new(u32::MAX, &long, b"").unwrap(),
+        Pair::new(0, b"", b"").unwrap(),
+    ];
+    let groups = wgpu::Limits::default().max_compute_workgroups_per_dimension;
+    for expected_dispatches in [1, 2] {
+        let batch = Batch::new(pairs.clone()).unwrap();
+        let expected = control.score(&batch).unwrap();
+        let mut phases = Phases::default();
+        let actual = profiled.score_profiled(&batch, &mut phases).unwrap();
+        assert_eq!(actual.results, expected.results);
+        assert_eq!(actual.raw_gpu, expected.raw_gpu);
+        assert_eq!(actual.fallback_count, 1);
+        assert_eq!(phases.dispatches, expected_dispatches);
+        if profiled.timestamp_period_ns().is_none() {
+            assert_eq!(phases.gpu_compute_ns, None);
+        }
+        if expected_dispatches == 1 {
+            let mut host_only = Phases::default();
+            let scored = control.score_profiled(&batch, &mut host_only).unwrap();
+            assert_eq!(scored.results, expected.results);
+            assert_eq!(host_only.gpu_compute_ns, None);
+            pairs.extend((0..groups).map(|i| Pair::new(i + 100, b"A", b"A").unwrap()));
+        }
+    }
 }
 
 #[test]

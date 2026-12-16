@@ -1,4 +1,8 @@
-use super::{GpuError, Transport, open};
+use super::{
+    GpuError, Transport, open,
+    profile::{Timer, Timestamps, Trace},
+};
+use crate::bench::profile::Phases;
 use crate::{Batch, BatchError, PairResult, Score};
 use bytemuck::{Pod, Zeroable};
 
@@ -34,11 +38,21 @@ impl RawScore {
 pub struct GpuScorer {
     transport: Transport<RawScore>,
     limit: u32,
+    timestamps: Option<Timestamps>,
 }
 
 impl GpuScorer {
     pub fn new() -> Result<Self, GpuError> {
-        let (device, queue) = open()?;
+        Self::build(false)
+    }
+
+    /// Request compute pass timestamps only when supported by the adapter.
+    pub fn new_profiled() -> Result<Self, GpuError> {
+        Self::build(true)
+    }
+
+    fn build(profiling: bool) -> Result<Self, GpuError> {
+        let (device, queue) = open(profiling)?;
         let storage = device.limits().max_compute_workgroup_storage_size;
         let limit = score_limit(storage);
         if limit == 0 {
@@ -51,7 +65,13 @@ impl GpuScorer {
             include_str!("score.wgsl")
         );
         let transport = Transport::new(device, queue, "score", &shader)?;
-        Ok(Self { transport, limit })
+        let timestamps = Timestamps::new(&transport.device, &transport.queue);
+        transport.check_device()?;
+        Ok(Self {
+            transport,
+            limit,
+            timestamps,
+        })
     }
 
     /// The highest exact cost supported by this pipeline, inclusive.
@@ -64,10 +84,39 @@ impl GpuScorer {
     }
 
     pub fn score(&mut self, batch: &Batch<'_>) -> Result<Vec<PairResult>, BatchError<GpuError>> {
-        batch.score_with(|pairs| {
-            let (results, _) = self.transport.run(pairs)?;
-            results.into_iter().map(|r| r.decode(self.limit)).collect()
-        })
+        self.transport.score_batch(batch, self.limit, &mut ())
+    }
+
+    pub fn timestamp_period_ns(&self) -> Option<f32> {
+        self.timestamps
+            .as_ref()
+            .map(|_| self.transport.queue.get_timestamp_period())
+    }
+
+    /// Accumulate phases across calls. Without timestamp support only the host is timed.
+    pub fn score_profiled(
+        &mut self,
+        batch: &Batch<'_>,
+        phases: &mut Phases,
+    ) -> Result<Vec<PairResult>, BatchError<GpuError>> {
+        let mut timer = Timer::new(phases, self.timestamps.as_ref());
+        self.transport.score_batch(batch, self.limit, &mut timer)
+    }
+}
+
+impl Transport<RawScore> {
+    fn score_batch(
+        &mut self,
+        batch: &Batch<'_>,
+        limit: u32,
+        trace: &mut impl Trace,
+    ) -> Result<Vec<PairResult>, BatchError<GpuError>> {
+        let scores = batch.score_with(|pairs| {
+            let (results, _) = self.run(pairs, trace)?;
+            results.into_iter().map(|r| r.decode(limit)).collect()
+        })?;
+        trace.mark(|p| &mut p.decoding_ns);
+        Ok(scores)
     }
 }
 

@@ -74,3 +74,7 @@ and recovery, or `--maize` for separate frozen development workloads. For
 the full matrix use `bench --full`; add `--parity-verified` only after
 verifying this machine and build. Smoke runs never declare winners.
 
+Use `bench --profile-metal` for the [WK09 paired replay](docs/handoffs/WK09.md).
+It compares ordinary and instrumented Metal on three fixed WK08 workloads
+and reports host phases and optional device timestamps without declaring a winner.
+

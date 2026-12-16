@@ -9,6 +9,7 @@ const HELP: &str = concat!(
     "\n\nUsage: wavekernel [OPTIONS]
        wavekernel demo
        wavekernel bench (--smoke | --full) [--workers N] [--maize] [--parity-verified]
+       wavekernel bench --profile-metal [--workers N]
 
 Options:
   -h, --help     Print help
@@ -20,6 +21,7 @@ Demo and benchmarks require --features gpu,wfa2.
 Benchmarks write JSON Lines to stdout.
   --smoke            Check the runner on three small workloads
   --full             Enumerate all batch sizes and workloads
+  --profile-metal    Pair control and instrumented Metal on three fixed workloads
   --workers N        CPU pool and recovery workers (default 4, minimum 2)
   --maize            Frozen development inputs instead of synthetic inputs
   --parity-verified  Enable decisions for a release --full run after WK06 parity"

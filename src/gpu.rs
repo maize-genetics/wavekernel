@@ -1,6 +1,7 @@
 //! Ordered Metal transport and bounded, GPU-only alignment.
 
 mod pack;
+mod profile;
 mod score;
 
 pub use score::GpuScorer;
@@ -9,6 +10,7 @@ use crate::{Batch, Pair};
 use bytemuck::{Pod, Zeroable};
 use pack::Packed;
 use pollster::block_on;
+use profile::{QUERY_BYTES, Trace};
 use std::{
     marker::PhantomData,
     sync::{Arc, OnceLock, mpsc},
@@ -51,7 +53,7 @@ pub struct GpuBatch(Transport<Receipt>);
 
 impl GpuBatch {
     pub fn new() -> Result<Self, GpuError> {
-        let (device, queue) = open()?;
+        let (device, queue) = open(false)?;
         Transport::new(
             device,
             queue,
@@ -68,7 +70,7 @@ impl GpuBatch {
     /// Check status, ID and lengths in input order. The caller can compare
     /// the returned hashes with the original bytes without reusing the packer.
     pub fn round_trip(&mut self, batch: &Batch<'_>) -> Result<RoundTrip, GpuError> {
-        let (results, dispatches) = self.0.run(&batch.pairs)?;
+        let (results, dispatches) = self.0.run(&batch.pairs, &mut ())?;
         for (pair, &receipt) in batch.pairs.iter().zip(&results) {
             if receipt.status != 1
                 || receipt.id != pair.id()
@@ -100,7 +102,7 @@ struct Transport<R> {
     buffers: Option<Buffers>,
 }
 
-fn open() -> Result<(wgpu::Device, wgpu::Queue), GpuError> {
+fn open(profiling: bool) -> Result<(wgpu::Device, wgpu::Queue), GpuError> {
     if !cfg!(all(target_os = "macos", target_arch = "aarch64"))
         || !wgpu::Instance::enabled_backend_features().contains(wgpu::Backends::METAL)
     {
@@ -126,7 +128,11 @@ fn open() -> Result<(wgpu::Device, wgpu::Queue), GpuError> {
         info.name, info.device_type, info.backend
     );
     log_limits("adapter", &adapter.limits());
-    let (device, queue) = block_on(adapter.request_device(&Default::default()))
+    let mut descriptor = wgpu::DeviceDescriptor::default();
+    if profiling {
+        descriptor.required_features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+    }
+    let (device, queue) = block_on(adapter.request_device(&descriptor))
         .map_err(|e| GpuError::Device(e.to_string()))?;
     log_limits("device", &device.limits());
     Ok((device, queue))
@@ -183,14 +189,19 @@ impl<R: Pod> Transport<R> {
         }
     }
 
-    fn run(&mut self, pairs: &[Pair<'_>]) -> Result<(Vec<R>, usize), GpuError> {
+    fn run(
+        &mut self,
+        pairs: &[Pair<'_>],
+        trace: &mut impl Trace,
+    ) -> Result<(Vec<R>, usize), GpuError> {
         self.check_device()?;
         let limits = self.device.limits();
         let mut results = Vec::with_capacity(pairs.len());
         let mut dispatches = 0;
         while results.len() < pairs.len() {
             self.packed.fill::<R>(&pairs[results.len()..], &limits)?;
-            self.dispatch(&mut results)?;
+            trace.mark(|p| &mut p.packing_ns);
+            self.dispatch(&mut results, trace)?;
             dispatches += 1;
         }
         Ok((results, dispatches))
@@ -214,7 +225,7 @@ impl<R: Pod> Transport<R> {
         Ok(())
     }
 
-    fn dispatch(&mut self, results: &mut Vec<R>) -> Result<(), GpuError> {
+    fn dispatch(&mut self, results: &mut Vec<R>, trace: &mut impl Trace) -> Result<(), GpuError> {
         self.ensure_buffers()?;
         let inputs = bytemuck::cast_slice(&self.packed.inputs);
         let count = self.packed.inputs.len();
@@ -231,22 +242,39 @@ impl<R: Pod> Transport<R> {
                 .copy_from_slice(data);
         }
         self.staging.finish();
+        trace.mark(|p| &mut p.staging_ns);
         // Zero is not a success status. A missed write cannot reuse an old result.
         encoder.clear_buffer(&buffers.results, 0, Some(bytes));
         {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                timestamp_writes: trace
+                    .timestamps()
+                    .map(|t| wgpu::ComputePassTimestampWrites {
+                        query_set: &t.set,
+                        beginning_of_pass_write_index: Some(0),
+                        end_of_pass_write_index: Some(1),
+                    }),
+                ..Default::default()
+            });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &buffers.group, &[]);
             pass.dispatch_workgroups(count as u32, 1, 1);
         }
         encoder.copy_buffer_to_buffer(&buffers.results, 0, &buffers.readback, 0, bytes);
-        let submission = self.queue.submit([encoder.finish()]);
+        if let Some(t) = trace.timestamps() {
+            encoder.resolve_query_set(&t.set, 0..2, &t.resolve, 0);
+            encoder.copy_buffer_to_buffer(&t.resolve, 0, &buffers.readback, bytes, QUERY_BYTES);
+        }
+        let commands = encoder.finish();
+        trace.mark(|p| &mut p.encoding_ns);
+        let submission = self.queue.submit([commands]);
         self.check_device()?;
         if submission.is_none() {
             return Err(GpuError::Device("submission failed".into()));
         }
         self.staging.recall();
-        self.readback(&buffers.readback, bytes, results)
+        trace.mark(|p| &mut p.submission_ns);
+        self.readback(&buffers.readback, bytes, results, trace)
     }
 
     fn readback(
@@ -254,8 +282,14 @@ impl<R: Pod> Transport<R> {
         buffer: &wgpu::Buffer,
         bytes: u64,
         results: &mut Vec<R>,
+        trace: &mut impl Trace,
     ) -> Result<(), GpuError> {
-        let slice = buffer.slice(..bytes);
+        let extra = if trace.timestamps().is_some() {
+            QUERY_BYTES
+        } else {
+            0
+        };
+        let slice = buffer.slice(..bytes + extra);
         let (send, recv) = mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |result| {
             let _ = send.send(result);
@@ -267,11 +301,17 @@ impl<R: Pod> Transport<R> {
         recv.try_recv()
             .map_err(|e| GpuError::Device(format!("readback callback: {e}")))?
             .map_err(|e| GpuError::Device(format!("map: {e}")))?;
+        trace.mark(|p| &mut p.waiting_ns);
         let read = slice
             .get_mapped_range()
-            .map(|mapped| results.extend_from_slice(bytemuck::cast_slice(&mapped)))
+            .map(|mapped| {
+                let (scores, timestamps) = mapped.split_at(bytes as usize);
+                results.extend_from_slice(bytemuck::cast_slice(scores));
+                trace.finish_dispatch(timestamps);
+            })
             .map_err(|e| GpuError::Device(format!("readback: {e}")));
         buffer.unmap();
+        trace.mark(|p| &mut p.readback_ns);
         read
     }
 }
@@ -304,7 +344,12 @@ impl Buffers {
         let inputs = buffer("pairs", count * size_of::<pack::Input>() as u64, upload);
         let bases = buffer("bases", payload, upload);
         let results = buffer("results", bytes, upload | Usage::COPY_SRC);
-        let readback = buffer("readback", bytes, Usage::MAP_READ | Usage::COPY_DST);
+        let extra = if device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            QUERY_BYTES
+        } else {
+            0
+        };
+        let readback = buffer("readback", bytes + extra, Usage::MAP_READ | Usage::COPY_DST);
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("batch"),
             layout: &pipeline.get_bind_group_layout(0),

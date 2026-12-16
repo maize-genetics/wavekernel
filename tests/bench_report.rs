@@ -1,11 +1,12 @@
 use std::{
     cell::Cell,
     process::Command,
+    rc::Rc,
     time::{Duration, Instant},
 };
 use wavekernel::{
     Batch, PairResult, Score,
-    bench::{Engine, Engines, Output, Source, TRIALS, measure, plan},
+    bench::{Engine, Engines, Output, Source, TRIALS, measure, plan, profile},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -14,14 +15,16 @@ enum Scenario {
     AllMiss,
     WrongRaw,
     WrongFinal,
+    WrongOrder,
     Error,
 }
 
 // No device, WFA2, sleeps or wall-clock thresholds. A call advances the
 // simulated clock; validation deliberately costs more than the score itself.
+#[derive(Clone)]
 struct Double {
-    time: Cell<Instant>,
-    timing: Cell<bool>,
+    time: Rc<Cell<Instant>>,
+    timing: Rc<Cell<bool>>,
     calls: usize,
     input: Option<usize>,
     scenario: Scenario,
@@ -30,8 +33,8 @@ struct Double {
 impl Double {
     fn new(scenario: Scenario) -> Self {
         Self {
-            time: Cell::new(Instant::now()),
-            timing: Cell::new(false),
+            time: Rc::new(Cell::new(Instant::now())),
+            timing: Rc::new(Cell::new(false)),
             calls: 0,
             input: None,
             scenario,
@@ -96,6 +99,10 @@ impl Engines for Double {
                 match self.scenario {
                     Scenario::WrongRaw => raw[0].score = Score::Complete(2),
                     Scenario::WrongFinal => output.results[0].score = Score::Complete(2),
+                    Scenario::WrongOrder => {
+                        raw.swap(0, 1);
+                        output.results.swap(0, 1);
+                    }
                     Scenario::Error => return Err("injected device error".into()),
                     _ => {}
                 }
@@ -269,12 +276,83 @@ fn full_matrix_and_separate_frozen_inputs() {
 }
 
 #[test]
+fn metal_profile_pairs_identical_inputs_and_keeps_missing_timestamps_null() {
+    let workloads = profile::plan();
+    assert_eq!(workloads.len(), 3);
+    for (work, rate) in workloads[..2].iter().zip([1, 5]) {
+        assert_eq!(work.source, Source::Synthetic);
+        assert_eq!(
+            (work.pairs, work.length, work.edit_percent),
+            (8192, Some(1000), Some(rate))
+        );
+    }
+    let maize = workloads[2];
+    assert_eq!(
+        (maize.source, maize.pairs, maize.layout),
+        (Source::MaizeDevelopment, 256, "mixed")
+    );
+    for scenario in [
+        Scenario::Normal,
+        Scenario::WrongRaw,
+        Scenario::WrongFinal,
+        Scenario::WrongOrder,
+    ] {
+        let mut control = Double::new(Scenario::Normal);
+        let mut instrumented = control.clone();
+        instrumented.calls = 1; // the control alone provides the untimed oracle
+        instrumented.scenario = scenario;
+        let records = profile::measure(&mut control, maize, |batch, phases| {
+            phases.dispatches += 1;
+            phases.packing_ns += 100;
+            instrumented
+                .time
+                .set(instrumented.time.get() + Duration::from_micros(50));
+            instrumented.score(Engine::Metal, batch)
+        })
+        .unwrap();
+        assert_eq!(control.input, instrumented.input);
+        assert_eq!(control.calls, 1 + 2 + 4 * TRIALS);
+        assert_eq!(instrumented.calls, control.calls);
+        assert_eq!(records.len(), 2 + 2 * TRIALS);
+        let summary = records.last().unwrap();
+        assert_eq!(summary["eligible"], false);
+        if scenario != Scenario::Normal {
+            assert_eq!(summary["valid"], false);
+            assert!(summary["statistics"].is_null());
+            continue;
+        }
+        assert_eq!(summary["valid"], true);
+        assert_eq!(summary["statistics"]["overhead_ns"]["median"], 50_000.0);
+        for (i, row) in records[1..records.len() - 1].iter().enumerate() {
+            let on = (i / 2 + i % 2) % 2 == 1;
+            assert_eq!(row["profiling"], on);
+            assert_eq!(row["repeats"], 4);
+            assert_eq!(row["fallback_count"], 512);
+            assert_eq!(row["fallback_ns"], 51_200);
+            if on {
+                assert_eq!(row["phases"]["dispatches"], 4);
+                assert_eq!(row["phases"]["packing_ns"], 400);
+                assert_eq!(
+                    row["phases"].get("gpu_compute_ns"),
+                    Some(&serde_json::Value::Null)
+                );
+            } else {
+                assert!(row["phases"].is_null());
+            }
+        }
+    }
+}
+
+#[test]
 fn invalid_bench_arguments_are_usage_errors() {
     for args in [
         &["bench"][..],
         &["bench", "--smoke", "--full"],
         &["bench", "--workers", "1", "--full"],
         &["bench", "--smoke", "--parity-verified"],
+        &["bench", "--profile-metal", "--full"],
+        &["bench", "--profile-metal", "--maize"],
+        &["bench", "--profile-metal", "--parity-verified"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
             .args(args)
@@ -288,6 +366,20 @@ fn invalid_bench_arguments_are_usage_errors() {
 #[cfg(not(all(feature = "gpu", feature = "wfa2")))]
 #[test]
 fn no_backends_means_unavailable_not_fake_timings() {
+    let profile = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
+        .args(["bench", "--profile-metal"])
+        .output()
+        .unwrap();
+    assert!(!profile.status.success());
+    let rows: Vec<serde_json::Value> = String::from_utf8(profile.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows[0]["schema"], "wavekernel-metal-profile-v1");
+    assert_eq!(rows.len(), 4);
+    assert!(rows[1..].iter().all(|row| row["type"] == "unavailable"));
+
     let output = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
         .args(["bench", "--full"])
         .output()

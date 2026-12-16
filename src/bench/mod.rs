@@ -1,4 +1,5 @@
 //! Paired host-latency trials. Generation, validation and reporting are untimed.
+pub mod profile;
 mod workload;
 
 use crate::{Batch, PairResult, Score};
@@ -179,6 +180,26 @@ fn summary(latency: [[f64; 3]; TRIALS], eligible: bool, pairs: usize) -> Value {
     json!({"engines":stats,"comparisons":comparisons})
 }
 
+fn oracle(
+    engines: &mut impl Engines,
+    batch: &Batch<'_>,
+    pairs: usize,
+) -> Result<(Vec<PairResult>, Vec<u32>), String> {
+    let oracle = engines.score(Single, batch)?.results;
+    if oracle.len() != pairs {
+        return Err("incomplete oracle".into());
+    }
+    let costs = oracle
+        .iter()
+        .enumerate()
+        .map(|(i, r)| match r.score {
+            Score::Complete(c) if r.id as usize == i => Ok(c),
+            _ => Err("unordered or unresolved oracle"),
+        })
+        .collect::<Result<_, _>>()?;
+    Ok((oracle, costs))
+}
+
 /// Run one workload using a single validated batch. A mock can never qualify
 /// for a decision, even when the caller requests a full comparison.
 pub fn measure(
@@ -195,18 +216,7 @@ pub fn measure(
     let (batch, checksum) = inputs.prepare()?;
     let mock = engines.is_mock();
     let mut all_fallback = false;
-    let oracle = engines.score(Single, &batch)?.results;
-    if oracle.len() != work.pairs {
-        return Err("incomplete oracle".into());
-    }
-    let costs: Vec<_> = oracle
-        .iter()
-        .enumerate()
-        .map(|(i, r)| match r.score {
-            Score::Complete(c) if r.id as usize == i => Ok(c),
-            _ => Err("unordered or unresolved oracle"),
-        })
-        .collect::<Result<_, _>>()?;
+    let (oracle, costs) = oracle(engines, &batch, work.pairs)?;
 
     let mut repeats = [1; 3];
     for engine in ENGINES {

@@ -1,5 +1,6 @@
 //! Exact Metal scoring with WFA2 recovery only for explicit capacity misses.
 
+use crate::bench::profile::Phases;
 use crate::cpu::{CpuError, CpuScorer};
 use crate::gpu::{GpuError, GpuScorer};
 use crate::{Batch, BatchError, PairResult, Score};
@@ -36,6 +37,15 @@ pub struct ExactScorer {
 impl ExactScorer {
     pub fn new(fallback_workers: usize) -> Result<Self, ExactError> {
         let gpu = GpuScorer::new().map_err(BatchError::Backend)?;
+        Self::with_gpu(gpu, fallback_workers)
+    }
+
+    pub fn new_profiled(fallback_workers: usize) -> Result<Self, ExactError> {
+        let gpu = GpuScorer::new_profiled().map_err(BatchError::Backend)?;
+        Self::with_gpu(gpu, fallback_workers)
+    }
+
+    fn with_gpu(gpu: GpuScorer, fallback_workers: usize) -> Result<Self, ExactError> {
         let cpu = CpuScorer::new(fallback_workers).map_err(BatchError::Backend)?;
         Ok(Self { gpu, cpu })
     }
@@ -50,6 +60,22 @@ impl ExactScorer {
 
     pub fn score(&mut self, batch: &Batch<'_>) -> Result<ExactBatch, ExactError> {
         recover(batch, self.score_limit(), self.gpu.score(batch), |subset| {
+            self.cpu.score(subset)
+        })
+    }
+
+    pub fn timestamp_period_ns(&self) -> Option<f32> {
+        self.gpu.timestamp_period_ns()
+    }
+
+    /// As in `score`, recovery is recorded separately in `fallback_elapsed`.
+    pub fn score_profiled(
+        &mut self,
+        batch: &Batch<'_>,
+        phases: &mut Phases,
+    ) -> Result<ExactBatch, ExactError> {
+        let raw = self.gpu.score_profiled(batch, phases);
+        recover(batch, self.score_limit(), raw, |subset| {
             self.cpu.score(subset)
         })
     }
