@@ -1,0 +1,240 @@
+mod common;
+#[path = "common/development.rs"]
+mod development;
+#[path = "common/orientation.rs"]
+mod orientation;
+
+use orientation::reverse_complement;
+use sha2::{Digest, Sha256};
+use std::{fmt::Write, fs, time::Duration};
+use wavekernel::cpu::CpuScorer;
+use wavekernel::fallback::{ExactBatch, ExactScorer};
+use wavekernel::{Batch, Pair, Score, minimum_ids};
+
+const SEED: u32 = 0x574b_3036;
+
+fn sha256(text: &str) -> String {
+    let mut hex = String::with_capacity(64);
+    for byte in Sha256::digest(text.as_bytes()) {
+        write!(hex, "{byte:02x}").unwrap();
+    }
+    hex
+}
+
+struct Parity {
+    exact: ExactScorer,
+    oracle: CpuScorer,
+}
+
+impl Parity {
+    fn new() -> Self {
+        let exact = ExactScorer::new(4).expect("parity incomplete: Metal and WFA2 required");
+        println!(
+            "Metal S={} seed={SEED:#x} WFA2 workers=1/4",
+            exact.score_limit()
+        );
+        Self {
+            exact,
+            oracle: CpuScorer::new(1).unwrap(),
+        }
+    }
+
+    fn check(&mut self, name: &str, pairs: &[Pair<'_>]) -> ExactBatch {
+        let batch = Batch::new(pairs.to_vec()).unwrap();
+        let limit = self.exact.score_limit();
+        let mut input = String::from("id\tquery\tcandidate\n");
+        for p in pairs {
+            writeln!(
+                input,
+                "{}\t{}\t{}",
+                p.id(),
+                str::from_utf8(p.query()).unwrap(),
+                str::from_utf8(p.candidate()).unwrap()
+            )
+            .unwrap();
+        }
+        let checksum = sha256(&input);
+        let fail = |reason: String| -> ! {
+            let path = format!("runs/parity/{name}-S{limit}-{checksum}.tsv");
+            fs::create_dir_all("runs/parity").unwrap();
+            fs::write(&path, &input).unwrap();
+            panic!("{name}: {reason}; seed={SEED:#x} input={path}");
+        };
+
+        let reference = self
+            .oracle
+            .score(&batch)
+            .unwrap_or_else(|e| fail(format!("oracle: {e}")));
+        let report = self
+            .exact
+            .score(&batch)
+            .unwrap_or_else(|e| fail(e.to_string()));
+        if report.raw_gpu.len() != pairs.len() || report.results.len() != pairs.len() {
+            fail("result count mismatch".into());
+        }
+        let mut completed = 0;
+        let mut wrong_costs = 0;
+        let mut wrong_statuses = 0;
+        let mut wrong_final = 0;
+        for (i, truth) in reference.iter().enumerate() {
+            let Score::Complete(cost) = truth.score else {
+                fail("unresolved WFA2 score".into())
+            };
+            let raw = report.raw_gpu[i];
+            let done = matches!(raw.score, Score::Complete(_));
+            completed += usize::from(done);
+            let bad_status = raw.id != truth.id || done != (cost <= limit);
+            let bad_cost = done && raw.score != truth.score;
+            let bad_final = report.results[i] != *truth;
+            wrong_statuses += usize::from(bad_status);
+            wrong_costs += usize::from(bad_cost);
+            wrong_final += usize::from(bad_final);
+            if bad_status || bad_cost || bad_final {
+                eprintln!(
+                    "{name}[{i}] GPU={raw:?} merged={:?} WFA2={truth:?}",
+                    report.results[i]
+                );
+            }
+        }
+        println!(
+            "{name}: pairs={} gpu={} fallback={} recovery_ns={} raw_errors={wrong_costs} status_errors={wrong_statuses} final_errors={wrong_final} sha256={checksum}",
+            pairs.len(),
+            report.gpu_completed,
+            report.fallback_count,
+            report.fallback_elapsed.as_nanos()
+        );
+        if wrong_costs + wrong_statuses + wrong_final != 0
+            || report.gpu_completed != completed
+            || report.fallback_count != pairs.len() - completed
+        {
+            fail("parity or accounting failure".into());
+        }
+        if report.fallback_count == 0 {
+            assert_eq!(report.fallback_elapsed, Duration::ZERO);
+        }
+        report
+    }
+}
+
+#[test]
+fn empty_fixtures_and_development_controls() {
+    let mut parity = Parity::new();
+    parity.check("empty", &[]);
+    let mut hand = vec![];
+    let mut expected = vec![];
+    for [id, q, c, value, _] in common::fixtures(include_str!("../testdata/golden/scores.tsv")) {
+        let pair = Pair::new(id.parse().unwrap(), q.as_bytes(), c.as_bytes()).unwrap();
+        let cost = common::cost(pair.query(), pair.candidate());
+        assert_eq!(cost, value.parse::<u32>().unwrap());
+        expected.push(Score::Complete(cost));
+        hand.push(pair);
+    }
+    let scores = parity.check("hand", &hand);
+    assert_eq!(scores.gpu_completed, 13);
+    assert!(scores.results.iter().map(|r| r.score).eq(expected));
+
+    let manifest = fs::read_to_string("testdata/golden/maize/manifest.tsv")
+        .expect("maize parity incomplete: frozen manifest unavailable");
+    assert_eq!(
+        sha256(&manifest),
+        "55ed05db1946d7d22c4f798aba9a380ec69e66214bd28e8dd5cd11fabefc1316",
+        "maize parity incomplete: frozen manifest changed"
+    );
+    let (pairs, expected) = development::controls(&manifest);
+    let controls = parity.check("development", &pairs);
+    assert_eq!(controls.gpu_completed, pairs.len());
+    assert_eq!(controls.results, expected);
+}
+
+#[test]
+fn inclusive_limit_mixed_all_miss_and_split() {
+    let mut parity = Parity::new();
+    let s = parity.exact.score_limit() as usize;
+    let a = vec![b'A'; s + 1];
+    let t = vec![b'T'; s + 1];
+    let mixed = [
+        Pair::new(98, &a, &t).unwrap(),
+        Pair::new(42, &a[..s], &t[..s]).unwrap(),
+        Pair::new(0, b"", &a[..s]).unwrap(),
+        Pair::new(7, &a[..s - 1], &t[..s - 1]).unwrap(),
+        Pair::new(9, &a[..s - 1], b"").unwrap(),
+        Pair::new(u32::MAX, &a, b"").unwrap(),
+    ];
+    let scores = parity.check("mixed", &mixed);
+    assert_eq!((scores.gpu_completed, scores.fallback_count), (3, 3));
+    assert_eq!(
+        scores.results.iter().map(|r| r.score).collect::<Vec<_>>(),
+        [s + 1, s, s + 1, s - 1, s, s + 2].map(|c| Score::Complete(c as u32))
+    );
+    let all = parity.check("all-miss", &[mixed[2], mixed[5], mixed[0]]);
+    assert_eq!(all.gpu_completed, 0);
+    assert_eq!(minimum_ids(&all.results), Some(vec![0, 98]));
+
+    let groups = wgpu::Limits::default().max_compute_workgroups_per_dimension;
+    let mut split: Vec<_> = (0..groups - 1)
+        .map(|i| Pair::new(i + 100, b"ACACAC", b"CACACA").unwrap())
+        .collect();
+    split.extend([mixed[0], mixed[2], mixed[1]]);
+    let scores = parity.check("split", &split);
+    assert_eq!(scores.fallback_count, 2);
+}
+
+fn synthetic() -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut state = SEED;
+    let mut next = || {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        state >> 16
+    };
+    (0..128)
+        .map(|i| {
+            let len = if i % 2 == 0 { 150 } else { 1000 };
+            let mut a = vec![];
+            let mut b = vec![];
+            for j in 0..len {
+                let base = if i % 8 < 2 {
+                    j % 2
+                } else {
+                    next() as usize % 4
+                };
+                a.push(b"ACGT"[base]);
+                if i % 8 >= 6 {
+                    b.push(b"ACGT"[next() as usize % 4]);
+                    continue;
+                }
+                match next() % 100 {
+                    0 => continue,
+                    1 => b.push(b'G'),
+                    2..=5 => {
+                        b.push(b"ACGT"[(base + 1) % 4]);
+                        continue;
+                    }
+                    _ => {}
+                }
+                b.push(b"ACGT"[base]);
+            }
+            (a, b)
+        })
+        .collect()
+}
+
+#[test]
+fn seeded_repeats_swaps_and_reverse_complements() {
+    let mut parity = Parity::new();
+    let samples = synthetic();
+    let reversed: Vec<_> = samples
+        .iter()
+        .map(|(a, b)| (reverse_complement(a), reverse_complement(b)))
+        .collect();
+    let mut pairs = vec![];
+    for ((a, b), (rc_a, rc_b)) in samples.iter().zip(&reversed) {
+        for (q, c) in [(a, b), (b, a), (rc_a, rc_b)] {
+            pairs.push(Pair::new(u32::MAX - pairs.len() as u32, q, c).unwrap());
+        }
+    }
+    let scores = parity.check("seeded", &pairs);
+    assert!(scores.gpu_completed > 0 && scores.fallback_count > 0);
+    for triple in scores.results.chunks_exact(3) {
+        assert_eq!(triple[0].score, triple[1].score);
+        assert_eq!(triple[0].score, triple[2].score);
+    }
+}

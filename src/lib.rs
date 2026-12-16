@@ -9,6 +9,8 @@ use std::{collections::HashSet, error::Error, fmt};
 
 #[cfg(feature = "wfa2")]
 pub mod cpu;
+#[cfg(all(feature = "gpu", feature = "wfa2"))]
+pub mod fallback;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 

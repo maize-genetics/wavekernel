@@ -33,5 +33,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - run: cargo clippy --locked --features gpu --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-features --all-targets -- -D warnings
       - run: cargo test --locked --features gpu --lib
+      - run: cargo test --locked --features gpu,wfa2 --lib fallback::tests

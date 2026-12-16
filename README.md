@@ -23,7 +23,19 @@ cargo test --locked --release --features gpu --test gpu_batch -- --nocapture
 cargo test --locked --release --features gpu --test gpu_score -- --nocapture
 ```
 
-Reuse `wavekernel::gpu::GpuScorer::new()` across batches. `score(&batch)`
-returns exact costs through `score_limit()` inclusive, then `Score::OverLimit`
-for higher costs. There is no CPU fallback.
+`wavekernel::gpu::GpuScorer` returns exact costs through `score_limit()`
+inclusive and `Score::OverLimit` for higher costs. It never uses the CPU
+for recovery.
+
+With `gpu,wfa2` enabled, reuse `wavekernel::fallback::ExactScorer::new(workers)`
+to recover only those misses. `score(&batch)` returns the original `raw_gpu`
+statuses, ordered `results`, completion and fallback counts, and recovery time.
+Device and scoring errors abort the batch.
+
+See the [WK06 parity ledger](docs/parity-ledger.md) for the verified hardware,
+test cases and checksums. With the WK03 build prerequisites installed:
+
+```sh
+cargo test --locked --release --all-features --test parity -- --nocapture
+```
 

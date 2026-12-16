@@ -1,6 +1,9 @@
 mod common;
+#[path = "common/orientation.rs"]
+mod orientation;
 
 use common::{cost, fixtures};
+use orientation::reverse_complement;
 use std::convert::Infallible;
 use wavekernel::{Batch, BatchError, InputError, Pair, PairResult, Score, Side, minimum_ids};
 
@@ -12,20 +15,6 @@ fn oracle(pairs: &[Pair]) -> Result<Vec<PairResult>, Infallible> {
             score: Score::Complete(cost(pair.query(), pair.candidate())),
         })
         .collect())
-}
-
-fn reverse_complement(bases: &[u8]) -> Vec<u8> {
-    bases
-        .iter()
-        .rev()
-        .map(|base| match base {
-            b'A' => b'T',
-            b'C' => b'G',
-            b'G' => b'C',
-            b'T' => b'A',
-            _ => unreachable!(),
-        })
-        .collect()
 }
 
 #[test]
