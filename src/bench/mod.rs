@@ -3,6 +3,7 @@ pub mod capacity;
 pub mod extension;
 pub mod groups;
 pub mod profile;
+pub mod stream;
 mod sweep;
 pub mod widths;
 mod workload;

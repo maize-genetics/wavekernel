@@ -12,6 +12,7 @@ use wavekernel::bench::{
     extension::Extension,
     groups,
     profile::Phases,
+    stream,
     widths::{CONTROL, LANES},
 };
 use wavekernel::cpu::CpuScorer;
@@ -290,6 +291,62 @@ fn profiling_preserves_order_scores_and_recovery_across_dispatches() {
             assert_eq!(scored.results, expected.results);
             assert_eq!(host_only.gpu_compute_ns, None);
             pairs.extend((0..groups).map(|i| Pair::new(i + 100, b"A", b"A").unwrap()));
+        }
+    }
+}
+
+#[test]
+fn async_batches_match_synchronous_and_wfa2_across_splits_and_reuse() {
+    let mut exact = ExactScorer::new(4).unwrap();
+    let mut oracle = CpuScorer::new(1).unwrap();
+    let split = exact.gpu().limits().1.max_compute_workgroups_per_dimension;
+    let s = exact.score_limit() as usize;
+    let query = vec![b'A'; s + 1];
+    let other = vec![b'T'; s + 1];
+    let mut large: Vec<_> = (0..split - 1)
+        .map(|id| Pair::new(id, b"ACGT", b"ACGT").unwrap())
+        .collect();
+    large.extend([
+        Pair::new(split, &query, &other).unwrap(),
+        Pair::new(u32::MAX, &query[..s], &other[..s]).unwrap(),
+        Pair::new(split + 1, b"", &query).unwrap(),
+        Pair::new(split + 2, b"G", b"G").unwrap(),
+    ]);
+    let mut batches = [
+        Batch::new(vec![Pair::new(0, b"A", b"T").unwrap()]).unwrap(),
+        Batch::new(large).unwrap(),
+        Batch::new(vec![
+            Pair::new(0, &query, &other).unwrap(),
+            Pair::new(u32::MAX, b"", b"").unwrap(),
+        ])
+        .unwrap(),
+        Batch::new(vec![Pair::new(0, b"T", b"T").unwrap()]).unwrap(),
+    ];
+    for depth in [2, 1, 2] {
+        batches.rotate_left(1);
+        let run = stream::score(&mut exact, &batches, depth).unwrap();
+        assert_eq!(run.stats.peak_depth, depth);
+        assert_eq!(run.stats.submissions, batches.len() + 1);
+        assert_eq!(run.stats.batch_ns.len(), batches.len());
+        assert_eq!(run.outputs.len(), batches.len());
+        for (batch, out) in batches.iter().zip(run.outputs) {
+            let reference = exact.score(batch).unwrap();
+            let mut truth = oracle.score(batch).unwrap();
+            assert_eq!(out.results, truth);
+            assert_eq!(out.results, reference.results);
+            let mut misses = 0;
+            for r in &mut truth {
+                if matches!(r.score, Score::Complete(c) if c > s as u32) {
+                    r.score = Score::OverLimit;
+                    misses += 1;
+                }
+            }
+            assert_eq!(reference.raw_gpu, truth);
+            assert_eq!(out.raw_gpu.unwrap(), truth);
+            assert_eq!(
+                (out.gpu_completed, out.fallback_count),
+                (truth.len() - misses, misses)
+            );
         }
     }
 }

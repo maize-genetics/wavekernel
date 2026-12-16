@@ -99,3 +99,8 @@ limit of 32. Mixed workloads also time grouping and restoring input order.
 Run parity before adding `--parity-verified`. Ordinary scoring still uses
 one pair per workgroup.
 
+Use `bench --async-batches` for the [WK14 transport comparison](docs/handoffs/WK14.md).
+It measures isolated calls and eight-batch streams with one or two
+outstanding Metal submissions. Only stream throughput is eligible for
+`--parity-verified` decisions. The public scorers remain synchronous.
+

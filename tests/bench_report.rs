@@ -8,7 +8,7 @@ use wavekernel::{
     Batch, PairResult, Score,
     bench::{
         Engine, Engines, Output, Source, TRIALS, capacity, extension, groups, measure, plan,
-        profile, widths,
+        profile, stream, widths,
     },
 };
 
@@ -83,6 +83,31 @@ impl groups::GroupEngines for Double {
         assert!(groups::PAIRS.contains(&pairs));
         self.group_sweep = true;
         Ok(())
+    }
+}
+
+impl stream::StreamEngines for Double {
+    fn stream(&mut self, depth: usize, batches: &[Batch<'_>]) -> Result<stream::Run, String> {
+        assert!(self.timing.get());
+        let n = batches.len();
+        let peak = depth.min(n);
+        let mut outputs = vec![];
+        for batch in batches {
+            self.input = None; // each call is a different rotation
+            outputs.push(self.score(Engine::Metal, batch)?);
+        }
+        self.time.set(self.time.get() + Duration::from_micros(100)); // fill and drain
+        Ok(stream::Run {
+            outputs,
+            stats: stream::Stats {
+                submissions: n,
+                peak_depth: peak,
+                peak_buffer_bytes: 1000 * peak as u64,
+                peak_upload_bytes: 500 * peak as u64,
+                packing_bytes: 512,
+                batch_ns: vec![500_000 * peak as u64; n],
+            },
+        })
     }
 }
 
@@ -606,6 +631,52 @@ fn shared_groups_pair_orders_restore_results_and_record_individual_latencies() {
 }
 
 #[test]
+fn stream_totals_include_fill_and_drain_not_summed_batch_latencies() {
+    let plan = stream::plan();
+    assert_eq!(plan.len(), 4);
+    assert_eq!(plan[0].source, Source::MaizeDevelopment);
+    assert_eq!(plan[1].layout, "controlled");
+    let mut work = plan[2];
+    work.pairs = 32;
+    let run = |scenario| stream::measure(&mut Double::new(scenario), work, true);
+    let rows = run(Scenario::Normal).unwrap();
+    assert_eq!(rows.len(), 1 + 2 * (TRIALS * 2 + 1));
+    for (section, count) in rows[1..]
+        .chunks_exact(2 * TRIALS + 1)
+        .zip([1, stream::BATCHES])
+    {
+        for (i, row) in section[..2 * TRIALS].iter().enumerate() {
+            let depth = (i / 2 + i % 2) % 2 + 1;
+            assert_eq!(row["depth"], depth);
+            assert_eq!(row["batches"], count);
+            assert_eq!(row["stream"]["peak_depth"], depth.min(count));
+            assert_eq!(row["fallback_count"], 16 * count);
+            assert_eq!(row["elapsed_ns"], 500_000 * count + 100_000);
+            assert_eq!(row["raw_disagreements"], 0);
+            assert_eq!(row["disagreements"], 0);
+        }
+        let summary = section.last().unwrap();
+        assert_eq!(summary["valid"], true);
+        assert_eq!(summary["eligible"], false);
+        assert_eq!(summary["statistics"]["outcome"], "inconclusive");
+        assert_eq!(
+            summary["statistics"]["depths"][1]["batch_ns"]["p95"],
+            500_000 * count.min(2)
+        );
+    }
+    for scenario in [
+        Scenario::WrongOrder,
+        Scenario::WrongRaw,
+        Scenario::WrongFinal,
+        Scenario::Error,
+    ] {
+        assert!(run(scenario).is_err());
+    }
+    let rows = run(Scenario::AllMiss).unwrap();
+    assert_eq!(rows.last().unwrap()["all_fallback"], true);
+}
+
+#[test]
 fn invalid_bench_arguments_are_usage_errors() {
     for args in [
         &["bench"][..],
@@ -626,6 +697,8 @@ fn invalid_bench_arguments_are_usage_errors() {
         &["bench", "--extensions", "--profile-metal"],
         &["bench", "--pairs-per-group", "--extensions"],
         &["bench", "--pairs-per-group", "--maize"],
+        &["bench", "--async-batches", "--maize"],
+        &["bench", "--async-batches", "--full"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
             .args(args)
@@ -639,6 +712,20 @@ fn invalid_bench_arguments_are_usage_errors() {
 #[cfg(not(all(feature = "gpu", feature = "wfa2")))]
 #[test]
 fn no_backends_means_unavailable_not_fake_timings() {
+    let stream = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
+        .args(["bench", "--async-batches"])
+        .output()
+        .unwrap();
+    assert!(!stream.status.success());
+    let rows: Vec<serde_json::Value> = String::from_utf8(stream.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows[0]["schema"], "wavekernel-async-batches-v1");
+    assert_eq!(rows.len(), 5);
+    assert!(rows[1..].iter().all(|r| r["type"] == "unavailable"));
+
     let extensions = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
         .args(["bench", "--extensions"])
         .output()

@@ -210,6 +210,23 @@ impl GpuScorer {
         self.transport.score_batch(batch, self.limit, &mut ())
     }
 
+    #[cfg(feature = "wfa2")]
+    pub(crate) fn stream(
+        &mut self,
+        batches: &[Batch<'_>],
+        depth: usize,
+        mut deliver: impl FnMut(&Batch<'_>, Vec<PairResult>) -> Result<(), String>,
+    ) -> Result<crate::bench::stream::Stats, String> {
+        let limit = self.limit;
+        self.transport.stream(batches, depth, |index, records| {
+            let batch = &batches[index];
+            let scores = batch
+                .score_with(|_| records.into_iter().map(|r| r.decode(limit)).collect())
+                .map_err(|e| e.to_string())?;
+            deliver(batch, scores)
+        })
+    }
+
     pub fn timestamp_period_ns(&self) -> Option<f32> {
         self.timestamps
             .as_ref()

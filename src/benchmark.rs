@@ -3,7 +3,7 @@ use std::{
     ffi::OsString,
     process::{Command, ExitCode},
 };
-use wavekernel::bench::{self, Source, capacity, extension, groups, profile, widths};
+use wavekernel::bench::{self, Source, capacity, extension, groups, profile, stream, widths};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -14,6 +14,7 @@ enum Mode {
     ScoreLimits,
     Extensions,
     PairsPerGroup,
+    AsyncBatches,
 }
 
 struct Options {
@@ -31,6 +32,7 @@ impl Options {
             Mode::ScoreLimits => capacity::plan(),
             Mode::Extensions => extension::plan(),
             Mode::PairsPerGroup => groups::plan(),
+            Mode::AsyncBatches => stream::plan(),
             _ => bench::plan(self.source, self.mode == Mode::Full),
         }
     }
@@ -50,6 +52,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             "--score-limits" if mode.is_none() => mode = Some(Mode::ScoreLimits),
             "--extensions" if mode.is_none() => mode = Some(Mode::Extensions),
             "--pairs-per-group" if mode.is_none() => mode = Some(Mode::PairsPerGroup),
+            "--async-batches" if mode.is_none() => mode = Some(Mode::AsyncBatches),
             "--workers" if workers.is_none() => {
                 workers = Some(args.next()?.to_str()?.parse().ok()?)
             }
@@ -106,17 +109,31 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
     });
     if matches!(
         config.mode,
-        Mode::ProfileMetal | Mode::WorkgroupSizes | Mode::Extensions | Mode::PairsPerGroup
+        Mode::ProfileMetal
+            | Mode::WorkgroupSizes
+            | Mode::Extensions
+            | Mode::PairsPerGroup
+            | Mode::AsyncBatches
     ) {
         header["source"] = json!([Source::Synthetic, Source::MaizeDevelopment]);
         header["timing"] = json!("paired_host_end_to_end");
     }
-    if matches!(config.mode, Mode::WorkgroupSizes | Mode::ScoreLimits) {
+    if matches!(
+        config.mode,
+        Mode::WorkgroupSizes | Mode::ScoreLimits | Mode::AsyncBatches
+    ) {
         header["pairs_per_workgroup"] = json!(1);
         header["encoding"] = json!("byte");
         header["profiling"] = json!(false);
     }
-    if config.mode == Mode::PairsPerGroup {
+    if config.mode == Mode::AsyncBatches {
+        header["schema"] = json!("wavekernel-async-batches-v1");
+        header["mode"] = json!("async_batches");
+        header["depths"] = json!([1, 2]);
+        header["batch_counts"] = json!([1, stream::BATCHES]);
+        header["lanes"] = json!(widths::CONTROL);
+        header["timing"] = json!("host_fill_to_drain");
+    } else if config.mode == Mode::PairsPerGroup {
         header["schema"] = json!("wavekernel-pairs-per-group-v1");
         header["mode"] = json!("pairs_per_group");
         header["requested_pairs_per_group"] = json!(groups::PAIRS);
@@ -242,6 +259,20 @@ mod hardware {
     impl groups::GroupEngines for Hardware {
         fn select_pairs(&mut self, pairs: u32) -> Result<(), String> {
             self.select(widths::CONTROL, groups::LIMIT, pairs)
+        }
+    }
+
+    impl stream::StreamEngines for Hardware {
+        fn stream(&mut self, depth: usize, batches: &[Batch<'_>]) -> Result<stream::Run, String> {
+            let scorer = match depth {
+                1 => &mut self.metal,
+                2 => self
+                    .variants
+                    .first_mut()
+                    .ok_or("missing depth-two scorer")?,
+                _ => return Err("unsupported stream depth".into()),
+            };
+            stream::score(scorer, batches, depth)
         }
     }
 
@@ -471,6 +502,22 @@ mod hardware {
             metal,
             variants: Vec::new(),
         };
+        if config.mode == Mode::AsyncBatches {
+            // Separate caches so the reference never retains the second buffer set.
+            let start = Instant::now();
+            let second = ExactScorer::new(config.workers).map_err(|e| e.to_string())?;
+            header["cold_ns"]["metal_depth_two"] = json!(start.elapsed().as_nanos());
+            let (adapter, device) = engines.metal.gpu().limits();
+            if second.adapter_info() != info
+                || second.score_limit() != engines.metal.score_limit()
+                || second.gpu().limits() != (adapter, device.clone())
+            {
+                return Err("stream Metal configuration differs from control".into());
+            }
+            header["adapter_limits"] = limits(adapter);
+            header["device_limits"] = limits(&device);
+            engines.variants.push(second);
+        }
         let mut extensions = if config.mode == Mode::Extensions {
             Some(prepare_extensions(&mut engines, config.workers, header)?)
         } else {
@@ -488,7 +535,9 @@ mod hardware {
         let eligible = config.verified && env!("WK_PROFILE") == "release";
         let mut valid = true;
         for work in config.plan() {
-            let report = if let Some(profiled) = &mut extensions {
+            let report = if config.mode == Mode::AsyncBatches {
+                stream::measure(&mut engines, work, eligible)
+            } else if let Some(profiled) = &mut extensions {
                 extension::measure(&mut engines, work, eligible, |variant, batch, phases| {
                     profiled[variant as usize]
                         .score_profiled(batch, phases)

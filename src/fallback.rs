@@ -69,6 +69,21 @@ impl ExactScorer {
         })
     }
 
+    pub(crate) fn stream(
+        &mut self,
+        batches: &[Batch<'_>],
+        depth: usize,
+        mut deliver: impl FnMut(ExactBatch),
+    ) -> Result<crate::bench::stream::Stats, String> {
+        let limit = self.score_limit();
+        self.gpu.stream(batches, depth, |batch, raw| {
+            let scored = recover(batch, limit, Ok(raw), |subset| self.cpu.score(subset))
+                .map_err(|e| e.to_string())?;
+            deliver(scored);
+            Ok(())
+        })
+    }
+
     pub fn timestamp_period_ns(&self) -> Option<f32> {
         self.gpu.timestamp_period_ns()
     }

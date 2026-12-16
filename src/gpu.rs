@@ -3,6 +3,8 @@
 mod pack;
 mod profile;
 mod score;
+#[cfg(any(feature = "wfa2", test))]
+mod stream;
 
 pub use score::GpuScorer;
 
@@ -100,7 +102,18 @@ struct Transport<R> {
     packed: Packed,
     pairs_per_group: u32,
     staging: StagingBelt,
-    buffers: Option<Buffers>,
+    buffers: [Option<Buffers>; 2],
+}
+
+// The slot stays empty until this particular mapping has been read and
+// unmapped. A failed or abandoned submission cannot return buffers to reuse.
+struct Pending {
+    slot: usize,
+    buffers: Buffers,
+    submission: wgpu::SubmissionIndex,
+    mapped: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    bytes: u64,
+    mapped_bytes: u64,
 }
 
 fn open(profiling: bool) -> Result<(wgpu::Device, wgpu::Queue, wgpu::Limits), GpuError> {
@@ -179,7 +192,7 @@ impl<R: Pod> Transport<R> {
             failure,
             packed: Packed::default(),
             pairs_per_group: 1,
-            buffers: None,
+            buffers: [None, None],
         };
         gpu.check_device()?;
         Ok(gpu)
@@ -208,20 +221,23 @@ impl<R: Pod> Transport<R> {
                 self.pairs_per_group as usize,
             )?;
             trace.mark(|p| &mut p.packing_ns);
-            self.dispatch(count, &mut results, trace)?;
+            let pending = self.submit(0, count, trace)?;
+            self.readback(pending, &mut results, trace)?;
             dispatches += 1;
         }
         Ok((results, dispatches))
     }
 
-    fn ensure_buffers(&mut self) -> Result<(), GpuError> {
+    fn ensure_buffers(&mut self, slot: usize) -> Result<(), GpuError> {
         let count = self.packed.inputs.len() as u64;
         let bytes = self.packed.bases.len() as u64;
-        let (old_count, old_bytes) = self.buffers.as_ref().map_or((0, 0), |b| {
+        let (old_count, old_bytes) = self.buffers[slot].as_ref().map_or((0, 0), |b| {
             (b.results.size() / size_of::<R>() as u64, b.bases.size())
         });
         if count > old_count || bytes > old_bytes {
-            self.buffers = Some(Buffers::new::<R>(
+            // Release the retired set before allocating its larger replacement.
+            self.buffers[slot] = None;
+            self.buffers[slot] = Some(Buffers::new::<R>(
                 &self.device,
                 &self.pipeline,
                 old_count.max(count),
@@ -232,17 +248,17 @@ impl<R: Pod> Transport<R> {
         Ok(())
     }
 
-    fn dispatch(
+    fn submit(
         &mut self,
+        slot: usize,
         count: usize,
-        results: &mut Vec<R>,
         trace: &mut impl Trace,
-    ) -> Result<(), GpuError> {
-        self.ensure_buffers()?;
+    ) -> Result<Pending, GpuError> {
+        self.ensure_buffers(slot)?;
         let inputs = bytemuck::cast_slice(&self.packed.inputs);
         let bytes = (count * size_of::<R>()) as u64;
         trace.transfers(inputs.len() as u64, self.packed.bases.len() as u64, bytes);
-        let buffers = self.buffers.as_ref().unwrap();
+        let buffers = self.buffers[slot].take().unwrap();
         let mut encoder = self.device.create_command_encoder(&Default::default());
         for (target, data) in [
             (&buffers.inputs, inputs),
@@ -281,36 +297,62 @@ impl<R: Pod> Transport<R> {
         trace.mark(|p| &mut p.encoding_ns);
         let submission = self.queue.submit([commands]);
         self.check_device()?;
-        if submission.is_none() {
-            return Err(GpuError::Device("submission failed".into()));
-        }
+        let submission = submission.ok_or_else(|| {
+            // The belt has closed chunks without a successful submission.
+            // Never let another call recall them as if it had succeeded.
+            let error = self.failure.get_or_init(|| "submission failed".into());
+            GpuError::Device(error.clone())
+        })?;
         self.staging.recall();
         trace.mark(|p| &mut p.submission_ns);
-        self.readback(&buffers.readback, bytes, results, trace)
+        let end = bytes
+            + if trace.timestamps().is_some() {
+                QUERY_BYTES
+            } else {
+                0
+            };
+        let (send, mapped) = mpsc::channel();
+        buffers
+            .readback
+            .slice(..end)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = send.send(result);
+            });
+        Ok(Pending {
+            slot,
+            buffers,
+            submission,
+            mapped,
+            bytes,
+            mapped_bytes: end,
+        })
     }
 
     fn readback(
-        &self,
-        buffer: &wgpu::Buffer,
-        bytes: u64,
+        &mut self,
+        pending: Pending,
         results: &mut Vec<R>,
         trace: &mut impl Trace,
     ) -> Result<(), GpuError> {
-        let extra = if trace.timestamps().is_some() {
-            QUERY_BYTES
-        } else {
-            0
-        };
-        let slice = buffer.slice(..bytes + extra);
-        let (send, recv) = mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |result| {
-            let _ = send.send(result);
-        });
+        let Pending {
+            slot,
+            buffers,
+            submission,
+            mapped,
+            bytes,
+            mapped_bytes,
+        } = pending;
+        let slice = buffers.readback.slice(..mapped_bytes);
+        // Waiting for the latest submission here would also drain slot two.
         self.device
-            .poll(wgpu::PollType::wait_indefinitely())
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: None,
+            })
             .map_err(|e| GpuError::Device(format!("poll: {e}")))?;
         self.check_device()?;
-        recv.try_recv()
+        mapped
+            .try_recv()
             .map_err(|e| GpuError::Device(format!("readback callback: {e}")))?
             .map_err(|e| GpuError::Device(format!("map: {e}")))?;
         trace.mark(|p| &mut p.waiting_ns);
@@ -322,7 +364,8 @@ impl<R: Pod> Transport<R> {
                 trace.finish_dispatch(timestamps);
             })
             .map_err(|e| GpuError::Device(format!("readback: {e}")));
-        buffer.unmap();
+        buffers.readback.unmap();
+        self.buffers[slot] = Some(buffers);
         trace.mark(|p| &mut p.readback_ns);
         read
     }
