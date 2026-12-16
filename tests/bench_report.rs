@@ -8,7 +8,7 @@ use wavekernel::{
     Batch, PairResult, Score,
     bench::{
         Engine, Engines, Output, Source, TRIALS, capacity, crossover, extension, groups, measure,
-        plan, profile, stream, widths,
+        plan, profile, selection, stream, widths,
     },
 };
 
@@ -67,6 +67,40 @@ impl crossover::PoolEngines for Double {
         assert!(crossover::POOLS.contains(&workers));
         Ok(())
     }
+}
+
+#[test]
+fn selection_replays_fresh_batches_and_aborts_on_bad_evidence() {
+    let plan = selection::plan();
+    assert_eq!(plan.len(), 22);
+    let run = |i, scenario| selection::measure(&mut Double::new(scenario), plan[i], "Apple M5");
+    let rows = run(1, Scenario::Normal).unwrap();
+    assert_eq!(rows[0]["route"], "pool");
+    assert_eq!(rows[0]["mock"], true);
+    assert_eq!(rows[0]["reason"], "outside_m5_window");
+    assert_ne!(
+        rows[0]["checksum"],
+        run(12, Scenario::Normal).unwrap()[0]["checksum"]
+    );
+    assert_eq!(rows.len(), 1 + 4 * TRIALS);
+    for trial in rows[1..].chunks_exact(4) {
+        let policy = trial.iter().find(|r| r["method"] == "policy").unwrap();
+        assert_eq!(policy["engine"], "pool");
+        assert_eq!(policy["metrics"]["repeats"], 2);
+        assert_eq!(policy["metrics"]["elapsed_ns"], 2_000_000);
+        assert_eq!(policy["metrics"]["fallback_count"], 0);
+    }
+    for scenario in [
+        Scenario::WrongOrder,
+        Scenario::WrongRaw,
+        Scenario::WrongFinal,
+    ] {
+        assert!(run(1, scenario).is_err());
+    }
+    // First policy warmup is the eighth call. A selected GPU error must
+    // abort, not turn into a successful CPU result or a preflight skip.
+    let error = run(8, Scenario::Error).unwrap_err();
+    assert!(error.contains("policy/Metal") && error.contains("injected device error"));
 }
 
 #[test]
@@ -801,6 +835,9 @@ fn invalid_bench_arguments_are_usage_errors() {
         &["bench", "--crossover", "--maize"],
         &["bench", "--crossover", "--profile-metal"],
         &["bench", "--crossover-plan", "--parity-verified"],
+        &["bench", "--selection", "--workers", "4"],
+        &["bench", "--selection", "--maize"],
+        &["bench", "--selection", "--crossover"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
             .args(args)
@@ -814,6 +851,20 @@ fn invalid_bench_arguments_are_usage_errors() {
 #[cfg(not(all(feature = "gpu", feature = "wfa2")))]
 #[test]
 fn no_backends_means_unavailable_not_fake_timings() {
+    let selection = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
+        .args(["bench", "--selection", "--parity-verified"])
+        .output()
+        .unwrap();
+    assert!(!selection.status.success());
+    let rows: Vec<serde_json::Value> = String::from_utf8(selection.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows[0]["schema"], "wavekernel-selection-v1");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1]["type"], "unavailable");
+
     let crossover = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
         .args(["bench", "--crossover", "--parity-verified"])
         .output()

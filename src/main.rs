@@ -17,6 +17,7 @@ const HELP: &str = concat!(
        wavekernel bench --async-batches [--workers N] [--parity-verified]
        wavekernel bench --crossover-plan
        wavekernel bench --crossover [--parity-verified]
+       wavekernel bench --selection [--parity-verified]
 
 Options:
   -h, --help     Print help
@@ -36,6 +37,7 @@ Benchmarks write JSON Lines to stdout.
   --async-batches    Compare queue depths 1 and 2 for isolated and streamed batches
   --crossover-plan   Print the WK15 screen and replay plan without hardware
   --crossover        Screen CPU pools vs two-bit Metal, then replay on fresh inputs
+  --selection        Evaluate frozen routing against three fixed backends on M5
   --workers N        CPU pool and recovery workers (default 4, minimum 2)
   --maize            Frozen development inputs instead of synthetic inputs
   --parity-verified  Enable release decisions after parity (full or kernel comparisons)"

@@ -95,7 +95,7 @@ impl Cell {
         (!selected).then_some("outside predeclared time/memory budget")
     }
 
-    fn inputs(self, seed: u64) -> Result<Inputs, String> {
+    pub(super) fn inputs(self, seed: u64) -> Result<Inputs, String> {
         if let Case::Control { workload } = self.case {
             return workload.inputs();
         }

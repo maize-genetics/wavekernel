@@ -4,7 +4,7 @@ use std::{
     process::{Command, ExitCode},
 };
 use wavekernel::bench::{
-    self, Source, capacity, crossover, extension, groups, profile, stream, widths,
+    self, Source, capacity, crossover, extension, groups, profile, selection, stream, widths,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -19,6 +19,7 @@ enum Mode {
     AsyncBatches,
     Crossover,
     CrossoverPlan,
+    Selection,
 }
 
 struct Options {
@@ -59,6 +60,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             "--async-batches" if mode.is_none() => mode = Some(Mode::AsyncBatches),
             "--crossover" if mode.is_none() => mode = Some(Mode::Crossover),
             "--crossover-plan" if mode.is_none() => mode = Some(Mode::CrossoverPlan),
+            "--selection" if mode.is_none() => mode = Some(Mode::Selection),
             "--workers" if workers.is_none() => {
                 workers = Some(args.next()?.to_str()?.parse().ok()?)
             }
@@ -68,10 +70,18 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
         }
     }
     let mode = mode?;
-    if matches!(mode, Mode::Crossover | Mode::CrossoverPlan) && workers.is_some() {
+    if matches!(
+        mode,
+        Mode::Crossover | Mode::CrossoverPlan | Mode::Selection
+    ) && workers.is_some()
+    {
         return None;
     }
-    let workers = workers.unwrap_or(4);
+    let workers = workers.unwrap_or(if mode == Mode::Selection {
+        selection::WORKERS
+    } else {
+        4
+    });
     if workers < 2
         || (verified && matches!(mode, Mode::Smoke | Mode::ProfileMetal | Mode::CrossoverPlan))
         || (!matches!(mode, Mode::Smoke | Mode::Full) && source != Source::Synthetic)
@@ -139,7 +149,15 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         header["encoding"] = json!("byte");
         header["profiling"] = json!(false);
     }
-    if config.mode == Mode::Crossover {
+    if config.mode == Mode::Selection {
+        header["schema"] = json!("wavekernel-selection-v1");
+        header["mode"] = json!("selection");
+        header["plan"] = json!(selection::plan());
+        header["seed"] = Value::Null;
+        header["timing"] = json!("paired_host_end_to_end");
+        header["engine_workers"]["metal_recovery"] = json!(crossover::RECOVERY);
+        header["profiling"] = json!(false);
+    } else if config.mode == Mode::Crossover {
         header["schema"] = json!("wavekernel-crossover-v1");
         header["mode"] = json!("crossover");
         header["plan"] = crossover::manifest();
@@ -196,7 +214,9 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         Ok(false) => ExitCode::FAILURE,
         Err(reason) => {
             println!("{header}");
-            if config.mode == Mode::Crossover {
+            if config.mode == Mode::Selection {
+                println!("{}", json!({"type":"unavailable","reason":reason}));
+            } else if config.mode == Mode::Crossover {
                 for cell in crossover::plan() {
                     println!(
                         "{}",
@@ -235,7 +255,7 @@ mod hardware {
         bench::{Engine, Engines, Output},
         cpu::CpuScorer,
         fallback::{ExactBatch, ExactScorer},
-        gpu::GpuScorer,
+        gpu::{GpuError, GpuScorer},
     };
 
     fn output(scored: ExactBatch) -> Output {
@@ -513,18 +533,21 @@ mod hardware {
         }
     }
 
-    fn run_crossover(
-        engines: &mut Hardware,
-        header: &mut Value,
-        verified: bool,
-    ) -> Result<bool, String> {
-        let gpu = engines.metal.gpu();
+    fn record_pipeline(gpu: &GpuScorer, header: &mut Value) {
         let (adapter, device) = gpu.limits();
         header["adapter_limits"] = limits(adapter);
         header["device_limits"] = limits(&device);
         header["encoding"] = json!(gpu.extension());
         header["lanes"] = json!(gpu.workgroup_size());
         header["pairs_per_workgroup"] = json!(gpu.pairs_per_group());
+    }
+
+    fn run_crossover(
+        engines: &mut Hardware,
+        header: &mut Value,
+        verified: bool,
+    ) -> Result<bool, String> {
+        record_pipeline(engines.metal.gpu(), header);
         let cold = header["cold_ns"].as_object_mut().unwrap();
         let historical = cold.remove("pool").unwrap();
         cold.insert(format!("pool_{}", engines.pool_workers), historical);
@@ -582,9 +605,21 @@ mod hardware {
         let pool = CpuScorer::new(config.workers).map_err(|e| e.to_string())?;
         let pool_ns = start.elapsed().as_nanos();
         let start = Instant::now();
-        let metal = if config.mode == Mode::Crossover {
-            let gpu = GpuScorer::with_extension(extension::Extension::TwoBit)
-                .map_err(|e| e.to_string())?;
+        let metal = if matches!(config.mode, Mode::Crossover | Mode::Selection) {
+            let gpu = match GpuScorer::with_extension(extension::Extension::TwoBit) {
+                Ok(gpu) => gpu,
+                Err(error @ GpuError::Unavailable(_)) => return Err(error.to_string()),
+                Err(error) if config.mode == Mode::Selection => {
+                    println!("{header}");
+                    println!(
+                        "{}",
+                        json!({"type":"error","stage":"device_setup","reason":error.to_string()})
+                    );
+                    eprintln!("{error}");
+                    return Ok(false);
+                }
+                Err(error) => return Err(error.to_string()),
+            };
             ExactScorer::with_gpu(gpu, crossover::RECOVERY)
         } else if config.mode == Mode::PairsPerGroup {
             let gpu =
@@ -623,6 +658,32 @@ mod hardware {
         let eligible = config.verified && env!("WK_PROFILE") == "release";
         if config.mode == Mode::Crossover {
             return run_crossover(&mut engines, header, eligible);
+        }
+        if config.mode == Mode::Selection {
+            record_pipeline(engines.metal.gpu(), header);
+            let adapter = engines.metal.adapter_info().name;
+            if adapter != "Apple M5" {
+                return Err(format!("no WK19 profile for {adapter}"));
+            }
+            println!("{header}");
+            for evaluation in selection::plan() {
+                match selection::measure(&mut engines, evaluation, &adapter) {
+                    Ok(records) => {
+                        for row in records {
+                            println!("{row}");
+                        }
+                    }
+                    Err(reason) => {
+                        println!(
+                            "{}",
+                            json!({"type":"error","evaluation":evaluation,"reason":reason})
+                        );
+                        eprintln!("{reason}");
+                        return Ok(false);
+                    }
+                }
+            }
+            return Ok(true);
         }
         if config.mode == Mode::AsyncBatches {
             // Separate caches so the reference never retains the second buffer set.

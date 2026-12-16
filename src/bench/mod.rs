@@ -4,6 +4,7 @@ pub mod crossover;
 pub mod extension;
 pub mod groups;
 pub mod profile;
+pub mod selection;
 pub mod stream;
 mod sweep;
 pub mod widths;

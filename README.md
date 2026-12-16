@@ -2,6 +2,11 @@
 
 An experiment in wavefront alignment on Apple silicon using Rust, wgpu and Metal.
 
+[Phase 2 recommendation](docs/poc/wavekernel-phase-2.md): keep explicit
+backend choices. On the tested M5, ten-worker WFA2 beat the automatic
+selection experiment in both rounds. Metal won a specific 2 kb workload,
+but the same batch size and lengths also produced clear CPU wins.
+
 On the [WK08 Apple M5 runs](docs/poc/wavekernel-benchmark.md), four-worker
 WFA2 beat the complete Metal path at every measured batch size. The report
 includes separate synthetic and maize trials, throughput curves and the
@@ -114,4 +119,9 @@ without a GPU. `bench --crossover` screens inline WFA2 and pools of 2,
 4, 6, 8 and 10 against two-bit Metal, then repeats the frozen comparisons
 on fresh synthetic inputs. Recovery always uses four workers. Run release
 parity before adding `--parity-verified`.
+
+Use `bench --selection` for the [WK19 M5 comparison](docs/handoffs/WK19.md).
+It times a frozen rule against inline WFA2, ten workers and two-bit Metal.
+Run release parity before adding `--parity-verified`. Replay the retained
+evidence without a GPU with `python3 -B tools/test_wk19.py`.
 
