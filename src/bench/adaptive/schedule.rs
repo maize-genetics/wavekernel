@@ -1,0 +1,324 @@
+use super::{MAX_BASES, MAX_PAIRS, Method, PROGRESSION, Scores, capacity};
+use crate::{Batch, Pair, PairResult, Score};
+use serde::Serialize;
+use std::time::Instant;
+
+#[cfg(test)]
+mod tests;
+
+// Count 12-mer hits in a local +/-8 base band. Never inspect IDs or costs.
+// Short strings have too few distinct sample positions to classify.
+fn sketch(pair: &Pair<'_>) -> usize {
+    let (q, c) = (pair.query(), pair.candidate());
+    if q.len().min(c.len()) < 43 {
+        return 0;
+    }
+    let hits = (0..32)
+        .filter(|&i| {
+            let at = i * (q.len() - 12) / 31;
+            (at.saturating_sub(8)..=(at + 8).min(c.len() - 12))
+                .any(|j| q[at..at + 12] == c[j..j + 12])
+        })
+        .count();
+    match hits {
+        0..=9 => 1,
+        10..=24 => 2,
+        _ => 3,
+    }
+}
+
+#[derive(Default)]
+struct Partition {
+    cpu: Vec<usize>,
+    gpu: Vec<usize>,
+    sizes: [usize; 4],
+}
+
+fn partition(method: Method, batch: &Batch<'_>) -> Partition {
+    let mut plan = Partition::default();
+    match method {
+        Method::Sequential | Method::Concurrent => {
+            let mid = batch.pairs.len().div_ceil(2);
+            plan.cpu.extend(0..mid);
+            plan.gpu.extend(mid..batch.pairs.len());
+        }
+        Method::LengthMetal | Method::SketchMetal | Method::SketchRoute => {
+            let mut buckets: [Vec<usize>; 4] = Default::default();
+            for (i, p) in batch.pairs.iter().enumerate() {
+                let key = if method == Method::LengthMetal {
+                    match p.query().len() {
+                        0..=250 => 0,
+                        251..=1000 => 1,
+                        1001..=2000 => 2,
+                        _ => 3,
+                    }
+                } else {
+                    sketch(p)
+                };
+                buckets[key].push(i);
+            }
+            for (k, indices) in buckets.into_iter().enumerate() {
+                plan.sizes[k] = indices.len();
+                if method == Method::SketchRoute && (k != 2 || indices.len() < 2048) {
+                    plan.cpu.extend(indices);
+                } else {
+                    plan.gpu.extend(indices);
+                }
+            }
+        }
+        _ => plan.gpu.extend(0..batch.pairs.len()),
+    }
+    plan
+}
+
+#[derive(Serialize)]
+struct Stage {
+    limit: u32,
+    submitted: usize,
+    misses: usize,
+    dispatch_ns: u128,
+    #[serde(skip)]
+    indices: Vec<usize>,
+    #[serde(skip)]
+    raw: Vec<PairResult>,
+}
+
+#[derive(Default, Serialize)]
+pub(super) struct Call {
+    cpu_assigned: usize,
+    gpu_assigned: usize,
+    recovered: usize,
+    buckets: [usize; 4],
+    stages: Vec<Stage>,
+    grouping_ns: u128,
+    copy_ns: u128,
+    cpu_ns: u128,
+    overlap_ns: u128,
+    drain_ns: u128,
+    retry_ns: u128,
+    recovery_ns: u128,
+    restore_ns: u128,
+    elapsed_ns: u128,
+    #[serde(skip)]
+    results: Vec<PairResult>,
+}
+
+impl Call {
+    pub(super) fn verify(&self, truth: &[PairResult]) -> Result<(), String> {
+        if self.results != truth || self.cpu_assigned + self.gpu_assigned != truth.len() {
+            return Err("ordered result or ownership mismatch".into());
+        }
+        let mut pending = self.gpu_assigned;
+        for stage in &self.stages {
+            if stage.submitted != pending {
+                return Err("stage count mismatch".into());
+            }
+            for (&i, r) in stage.indices.iter().zip(&stage.raw) {
+                let expected = match truth[i].score {
+                    Score::Complete(c) if c <= stage.limit => Score::Complete(c),
+                    _ => Score::OverLimit,
+                };
+                if r.id != truth[i].id || r.score != expected {
+                    return Err(format!("raw mismatch at S={}, index {i}", stage.limit));
+                }
+            }
+            pending = stage.misses;
+        }
+        if pending != self.recovered {
+            return Err("unaccounted GPU misses".into());
+        }
+        Ok(())
+    }
+}
+
+fn subset<'a>(batch: &Batch<'a>, indices: &[usize]) -> Batch<'a> {
+    // A disjoint subset of an already validated batch has unique IDs.
+    Batch {
+        pairs: indices.iter().map(|&i| batch.pairs[i]).collect(),
+    }
+}
+
+fn timed(f: impl FnOnce() -> Scores) -> Result<(Instant, Instant, Vec<PairResult>), String> {
+    let start = Instant::now();
+    let scores = f()?;
+    Ok((start, Instant::now(), scores))
+}
+
+fn restore(
+    results: &mut [PairResult],
+    indices: &[usize],
+    scores: &[PairResult],
+) -> Result<(), String> {
+    if indices.len() != scores.len() {
+        return Err("wrong score count".into());
+    }
+    for (&i, &r) in indices.iter().zip(scores) {
+        if results[i].id != r.id || results[i].score != Score::OverLimit {
+            return Err("unexpected or already completed ID".into());
+        }
+        results[i] = r;
+    }
+    Ok(())
+}
+
+pub(super) fn score(
+    method: Method,
+    batch: &Batch<'_>,
+    mut cpu: impl FnMut(bool, &Batch<'_>) -> Scores,
+    gpu: &mut (impl FnMut(u32, &Batch<'_>) -> Scores + Send),
+) -> Result<Call, String> {
+    let start = Instant::now();
+    let n = batch.pairs.len();
+    if n > MAX_PAIRS
+        || batch
+            .pairs
+            .iter()
+            .map(|p| p.query().len() + p.candidate().len())
+            .sum::<usize>()
+            > MAX_BASES
+    {
+        return Err("adaptive batch exceeds admission budget".into());
+    }
+    if matches!(method, Method::Single | Method::Pool) {
+        let (a, b, results) = timed(|| cpu(false, batch))?;
+        return Ok(Call {
+            cpu_assigned: n,
+            cpu_ns: (b - a).as_nanos(),
+            results,
+            elapsed_ns: start.elapsed().as_nanos(),
+            ..Call::default()
+        });
+    }
+    let limits = match method {
+        Method::Small => &PROGRESSION[..1],
+        Method::Restart => PROGRESSION,
+        _ => &[capacity::CONTROL],
+    };
+    let grouping = Instant::now();
+    let Partition {
+        cpu: assigned,
+        gpu: mut pending,
+        sizes,
+    } = partition(method, batch);
+    let mut call = Call {
+        cpu_assigned: assigned.len(),
+        gpu_assigned: pending.len(),
+        buckets: sizes,
+        grouping_ns: grouping.elapsed().as_nanos(),
+        results: batch
+            .pairs
+            .iter()
+            .map(|p| PairResult {
+                id: p.id(),
+                score: Score::OverLimit,
+            })
+            .collect(),
+        ..Call::default()
+    };
+    let copy = Instant::now();
+    let left = subset(batch, &assigned);
+    let reordered = matches!(
+        method,
+        Method::LengthMetal
+            | Method::SketchMetal
+            | Method::SketchRoute
+            | Method::Sequential
+            | Method::Concurrent
+    )
+    .then(|| subset(batch, &pending));
+    let right = reordered.as_ref().unwrap_or(batch);
+    call.copy_ns = copy.elapsed().as_nanos();
+
+    // One scoped Metal submission, no detached jobs. Even on failure the
+    // other owner must drain before the caller may reuse either resource.
+    let mut on_cpu = || {
+        timed(|| {
+            if assigned.is_empty() {
+                Ok(vec![])
+            } else {
+                cpu(false, &left)
+            }
+        })
+    };
+    let mut on_gpu = || {
+        timed(|| {
+            if pending.is_empty() {
+                Ok(vec![])
+            } else {
+                gpu(limits[0], right)
+            }
+        })
+    };
+    let ((cs, ce, initial), (gs, ge, first)) =
+        if method == Method::Concurrent && !assigned.is_empty() && !pending.is_empty() {
+            std::thread::scope(|scope| {
+                let job = std::thread::Builder::new()
+                    .spawn_scoped(scope, on_gpu)
+                    .map_err(|e| e.to_string())?;
+                let initial = on_cpu();
+                let first = job.join().map_err(|_| "Metal thread panicked")??;
+                Ok::<_, String>((initial?, first))
+            })?
+        } else {
+            (on_cpu()?, on_gpu()?)
+        };
+    if !assigned.is_empty() {
+        call.cpu_ns = (ce - cs).as_nanos();
+        if !pending.is_empty() {
+            call.overlap_ns = ce.min(ge).saturating_duration_since(cs.max(gs)).as_nanos();
+            call.drain_ns = (ce.max(ge) - ce.min(ge)).as_nanos();
+        }
+    }
+    let restore_start = Instant::now();
+    restore(&mut call.results, &assigned, &initial)?;
+    call.restore_ns = restore_start.elapsed().as_nanos();
+    let mut first = Some(first);
+    for &limit in limits {
+        if pending.is_empty() {
+            break;
+        }
+        let stage_start = Instant::now();
+        let retry = first.is_none();
+        let (dispatch_ns, raw) = if let Some(raw) = first.take() {
+            ((ge - gs).as_nanos(), raw)
+        } else {
+            let sub = subset(batch, &pending);
+            let (a, b, raw) = timed(|| gpu(limit, &sub))?;
+            ((b - a).as_nanos(), raw)
+        };
+        let restore_start = Instant::now();
+        restore(&mut call.results, &pending, &raw)?;
+        let misses: Vec<_> = pending
+            .iter()
+            .zip(&raw)
+            .filter_map(|(&i, r)| (r.score == Score::OverLimit).then_some(i))
+            .collect();
+        call.stages.push(Stage {
+            limit,
+            submitted: pending.len(),
+            misses: misses.len(),
+            dispatch_ns,
+            indices: pending,
+            raw,
+        });
+        pending = misses;
+        call.restore_ns += restore_start.elapsed().as_nanos();
+        if retry {
+            call.retry_ns += stage_start.elapsed().as_nanos();
+        }
+    }
+    if !pending.is_empty() {
+        let recovery = Instant::now();
+        let scores = cpu(true, &subset(batch, &pending))?;
+        let restore_start = Instant::now();
+        restore(&mut call.results, &pending, &scores)?;
+        call.restore_ns += restore_start.elapsed().as_nanos();
+        call.recovered = pending.len();
+        call.recovery_ns = recovery.elapsed().as_nanos();
+    }
+    if call.results.iter().any(|r| r.score == Score::OverLimit) {
+        return Err("incomplete CPU score".into());
+    }
+    call.elapsed_ns = start.elapsed().as_nanos();
+    Ok(call)
+}

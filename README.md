@@ -137,3 +137,11 @@ after 60 seconds of Metal load. Both use ten-worker WFA2 and four recovery
 workers. Follow the handoffs for parity, host labels and independent launches.
 Replay both pilots headlessly with `python3 -B tools/test_wk_controls.py`.
 
+Three opt-in all-score experiments share paired WFA2 and two-bit Metal
+controls: [WK22](docs/handoffs/WK22.md) `bench --progressive` retries
+only capacity misses, [WK23](docs/handoffs/WK23.md) `bench --similarity`
+groups by sampled matches, and [WK28](docs/handoffs/WK28.md)
+`bench --hybrid` compares sequential and concurrent splits. Replay the
+pilots with `python3 -B tools/test_wk_adaptive.py`. These single launches
+do not establish winners or change the explicit backend recommendation.
+

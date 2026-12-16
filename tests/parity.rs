@@ -8,7 +8,10 @@ use orientation::reverse_complement;
 use sha2::{Digest, Sha256};
 use std::{fmt::Write, fs, time::Duration};
 use wavekernel::bench::{
+    adaptive::{self, Study, Work},
     capacity::LIMITS,
+    controls::Control,
+    crossover::{Case, Cell},
     extension::Extension,
     groups,
     profile::Phases,
@@ -21,6 +24,42 @@ use wavekernel::gpu::GpuScorer;
 use wavekernel::{Batch, Pair, Score, minimum_ids};
 
 const SEED: u32 = 0x574b_3036;
+
+#[test]
+fn adaptive_all_score_arms_match_inline_wfa2() {
+    let mut single = CpuScorer::new(1).unwrap();
+    let mut pool = CpuScorer::new(10).unwrap();
+    let mut recovery = CpuScorer::new(4).unwrap();
+    let mut pipelines: Vec<_> = adaptive::PROGRESSION
+        .iter()
+        .map(|&s| GpuScorer::with_extension_limit(Extension::TwoBit, s).unwrap())
+        .collect();
+    for study in [Study::Progressive, Study::Similarity, Study::Hybrid] {
+        let work = Work::Control(Control {
+            cell: Cell {
+                case: Case::FallbackHeavy,
+                pairs: 33,
+            },
+            seed: 0x2223,
+        });
+        let records = adaptive::measure_hardware(
+            study,
+            work,
+            &mut single,
+            &mut pool,
+            &mut recovery,
+            &mut pipelines,
+        )
+        .unwrap();
+        assert_eq!(records.len(), 1 + study.methods().len() * 10);
+        assert!(
+            records
+                .iter()
+                .skip(1)
+                .any(|r| r["calls"][0]["recovered"].as_u64().unwrap() > 0)
+        );
+    }
+}
 
 fn sha256(text: &str) -> String {
     let mut hex = String::with_capacity(64);

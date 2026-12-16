@@ -4,8 +4,9 @@ use std::{
     process::{Command, ExitCode},
 };
 use wavekernel::bench::{
-    self, Source, capacity, controls, crossover, extension, groups, profile, selection, stream,
-    widths,
+    self, Source,
+    adaptive::{self, Study},
+    capacity, controls, crossover, extension, groups, profile, selection, stream, widths,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -23,6 +24,7 @@ enum Mode {
     Selection,
     PackedLimits,
     MetalVariance,
+    Adaptive(Study),
 }
 
 struct Options {
@@ -66,6 +68,9 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             "--selection" if mode.is_none() => mode = Some(Mode::Selection),
             "--packed-limits" if mode.is_none() => mode = Some(Mode::PackedLimits),
             "--metal-variance" if mode.is_none() => mode = Some(Mode::MetalVariance),
+            "--progressive" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Progressive)),
+            "--similarity" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Similarity)),
+            "--hybrid" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Hybrid)),
             "--workers" if workers.is_none() => {
                 workers = Some(args.next()?.to_str()?.parse().ok()?)
             }
@@ -82,6 +87,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             | Mode::Selection
             | Mode::PackedLimits
             | Mode::MetalVariance
+            | Mode::Adaptive(_)
     ) && workers.is_some()
     {
         return None;
@@ -89,7 +95,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
     let workers = workers.unwrap_or(
         if matches!(
             mode,
-            Mode::Selection | Mode::PackedLimits | Mode::MetalVariance
+            Mode::Selection | Mode::PackedLimits | Mode::MetalVariance | Mode::Adaptive(_)
         ) {
             selection::WORKERS
         } else {
@@ -163,7 +169,25 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         header["encoding"] = json!("byte");
         header["profiling"] = json!(false);
     }
-    if matches!(config.mode, Mode::PackedLimits | Mode::MetalVariance) {
+    if let Mode::Adaptive(study) = config.mode {
+        header["schema"] = json!("wavekernel-adaptive-v1");
+        header["mode"] = json!(study);
+        header["methods"] = json!(study.methods());
+        header["plan"] = json!(adaptive::plan(study));
+        header["limits"] = json!(study.limits());
+        header["source"] = json!(if study == Study::Progressive {
+            "synthetic"
+        } else {
+            "synthetic_and_wk24_development"
+        });
+        header["seed"] = Value::Null;
+        header["max_pairs"] = json!(adaptive::MAX_PAIRS);
+        header["max_bases"] = json!(adaptive::MAX_BASES);
+        header["timing"] = json!("paired_host_end_to_end");
+        header["engine_workers"]["metal_recovery"] = json!(crossover::RECOVERY);
+        header["engine_workers"]["split_shared_pool"] = json!(config.workers);
+        header["warmups"] = json!(2);
+    } else if matches!(config.mode, Mode::PackedLimits | Mode::MetalVariance) {
         let variance = config.mode == Mode::MetalVariance;
         header["schema"] = json!("wavekernel-controls-v1");
         header["mode"] = json!(if variance {
@@ -246,7 +270,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
             println!("{header}");
             if matches!(
                 config.mode,
-                Mode::Selection | Mode::PackedLimits | Mode::MetalVariance
+                Mode::Selection | Mode::PackedLimits | Mode::MetalVariance | Mode::Adaptive(_)
             ) {
                 println!("{}", json!({"type":"unavailable","reason":reason}));
             } else if config.mode == Mode::Crossover {
@@ -281,6 +305,7 @@ use hardware::execute;
 
 #[cfg(all(feature = "gpu", feature = "wfa2"))]
 mod hardware {
+    mod adaptive_run;
     mod controls_run;
     use super::*;
     use std::time::Instant;
@@ -655,6 +680,10 @@ mod hardware {
         let start = Instant::now();
         let pool = CpuScorer::new(config.workers).map_err(|e| e.to_string())?;
         let pool_ns = start.elapsed().as_nanos();
+        if let Mode::Adaptive(study) = config.mode {
+            header["cold_ns"] = json!({"single":single_ns,"pool":pool_ns});
+            return adaptive_run::execute(study, header, single, pool);
+        }
         let start = Instant::now();
         let metal = if matches!(config.mode, Mode::PackedLimits | Mode::MetalVariance) {
             let gpu = if config.mode == Mode::PackedLimits {

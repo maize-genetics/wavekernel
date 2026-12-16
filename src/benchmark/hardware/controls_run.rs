@@ -11,7 +11,7 @@ impl ControlEngines for Hardware {
     }
 }
 
-fn telemetry(condition: &str, point: &str) -> Value {
+pub(super) fn telemetry(condition: &str, point: &str) -> Value {
     // Non-privileged observations, never inside a trial. Missing is not zero.
     let read = |program, args: &[&str]| command(program, args).filter(|s| !s.is_empty());
     json!({
@@ -24,6 +24,26 @@ fn telemetry(condition: &str, point: &str) -> Value {
     })
 }
 
+pub(super) fn session(header: &mut Value, attest_rest: bool) -> Result<(), String> {
+    let exe = std::env::current_exe()
+        .and_then(std::fs::read)
+        .map_err(|e| e.to_string())?;
+    let mut digest = String::with_capacity(64);
+    for byte in Sha256::digest(exe) {
+        write!(digest, "{byte:02x}").unwrap();
+    }
+    header["binary_sha256"] = json!(digest);
+    header["host_label"] = json!(std::env::var("WK_BENCH_HOST").ok());
+    header["rested"] = json!(attest_rest && std::env::var("WK_RESTED").as_deref() == Ok("1"));
+    header["session"] = json!(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    Ok(())
+}
+
 pub(super) fn execute(
     engines: &mut Hardware,
     header: &mut Value,
@@ -34,22 +54,7 @@ pub(super) fn execute(
     header["adapter_limits"] = limits(adapter);
     header["device_limits"] = limits(&device);
     header.as_object_mut().unwrap().remove("score_limit");
-    let exe = std::env::current_exe()
-        .and_then(std::fs::read)
-        .map_err(|e| e.to_string())?;
-    let mut digest = String::with_capacity(64);
-    for byte in Sha256::digest(exe) {
-        write!(digest, "{byte:02x}").unwrap();
-    }
-    header["binary_sha256"] = json!(digest);
-    header["host_label"] = json!(std::env::var("WK_BENCH_HOST").ok());
-    header["rested"] = json!(variance && std::env::var("WK_RESTED").as_deref() == Ok("1"));
-    header["session"] = json!(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    );
+    session(header, variance)?;
     let mut methods = Vec::new();
     let mut skipped = Vec::new();
     let mut profiled = None;

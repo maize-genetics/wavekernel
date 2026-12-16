@@ -900,6 +900,9 @@ fn invalid_bench_arguments_are_usage_errors() {
         &["bench", "--packed-limits", "--workers", "4"],
         &["bench", "--metal-variance", "--maize"],
         &["bench", "--packed-limits", "--metal-variance"],
+        &["bench", "--progressive", "--similarity"],
+        &["bench", "--similarity", "--maize"],
+        &["bench", "--hybrid", "--workers", "4"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
             .args(args)
@@ -913,7 +916,13 @@ fn invalid_bench_arguments_are_usage_errors() {
 #[cfg(not(all(feature = "gpu", feature = "wfa2")))]
 #[test]
 fn no_backends_means_unavailable_not_fake_timings() {
-    for mode in ["--packed-limits", "--metal-variance"] {
+    for mode in [
+        "--packed-limits",
+        "--metal-variance",
+        "--progressive",
+        "--similarity",
+        "--hybrid",
+    ] {
         let output = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
             .args(["bench", mode])
             .output()
