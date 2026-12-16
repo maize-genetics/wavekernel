@@ -1,12 +1,10 @@
-use crate::{Batch, Pair};
+use crate::{Batch, Pair, digest, panel::Panel};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::{fmt::Write, fs};
 
 pub const SEED: u64 = 0x574b_3037;
 const CELLS: [(usize, u8); 4] = [(150, 1), (150, 5), (1000, 1), (1000, 5)];
 const SIZES: [usize; 5] = [1, 32, 256, 2048, 8192];
-const MANIFEST_HASH: &str = "55ed05db1946d7d22c4f798aba9a380ec69e66214bd28e8dd5cd11fabefc1316";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -91,39 +89,20 @@ fn synthetic(length: usize, rate: u8, row: usize) -> Sequences {
     (query, candidate)
 }
 
-fn digest(hash: Sha256) -> String {
-    let mut hex = String::with_capacity(64);
-    for byte in hash.finalize() {
-        write!(hex, "{byte:02x}").unwrap();
-    }
-    hex
-}
-
 fn maize(work: Workload) -> Result<Vec<Sequences>, String> {
-    let manifest = fs::read_to_string("testdata/golden/maize/manifest.tsv")
-        .map_err(|e| format!("development manifest unavailable: {e}"))?;
-    if digest(Sha256::new_with_prefix(&manifest)) != MANIFEST_HASH {
-        return Err("development manifest failed frozen SHA-256 check".into());
-    }
+    let manifest = Panel::primary()?;
     let mut short = Vec::new();
     let mut long = Vec::new();
-    for row in manifest
-        .lines()
-        .filter(|r| r.starts_with("wavekernel-maize-v1\tdevelopment\t"))
-    {
-        let fields: Vec<_> = row.split('\t').collect();
-        if !matches!(fields[5], "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8") {
+    for row in manifest.rows().filter(|r| r.split == "development") {
+        if !(1..=8).contains(&row.chromosome) {
             return Err("invalid development split".into());
         }
-        let rows = if fields[4] == "150" {
+        let rows = if row.length == 150 {
             &mut short
         } else {
             &mut long
         };
-        rows.push((
-            fields[10].as_bytes().to_vec(),
-            fields[18].as_bytes().to_vec(),
-        ));
+        rows.push((row.query.to_vec(), row.candidate.to_vec()));
     }
     let mut data: Vec<_> = match work.length {
         Some(150) => short,

@@ -1,17 +1,23 @@
 mod benchmark;
+#[cfg(all(feature = "gpu", feature = "wfa2"))]
+mod demo;
 
 use std::{env, process::ExitCode};
 
 const HELP: &str = concat!(
     env!("CARGO_PKG_DESCRIPTION"),
     "\n\nUsage: wavekernel [OPTIONS]
+       wavekernel demo
        wavekernel bench (--smoke | --full) [--workers N] [--maize] [--parity-verified]
 
 Options:
   -h, --help     Print help
   -V, --version  Print version
 
-Benchmarks require --features gpu,wfa2 and write JSON Lines to stdout.
+Demo and benchmarks require --features gpu,wfa2.
+  demo               Rank fixed maize candidates and show all minimum-cost ties
+
+Benchmarks write JSON Lines to stdout.
   --smoke            Check the runner on three small workloads
   --full             Enumerate all batch sizes and workloads
   --workers N        CPU pool and recovery workers (default 4, minimum 2)
@@ -27,6 +33,18 @@ fn main() -> ExitCode {
     }
     match (first.as_deref(), args.next()) {
         (None, None) => println!("{HELP}"),
+        (Some(arg), None) if arg == "demo" => {
+            #[cfg(all(feature = "gpu", feature = "wfa2"))]
+            if let Err(error) = demo::run() {
+                eprintln!("Demo failed: {error}");
+                return ExitCode::FAILURE;
+            }
+            #[cfg(not(all(feature = "gpu", feature = "wfa2")))]
+            {
+                eprintln!("demo requires a Metal device and --features gpu,wfa2");
+                return ExitCode::FAILURE;
+            }
+        }
         (Some(arg), None) if arg == "--help" || arg == "-h" => println!("{HELP}"),
         (Some(arg), None) if arg == "--version" || arg == "-V" => {
             println!("wavekernel {}", env!("CARGO_PKG_VERSION"));

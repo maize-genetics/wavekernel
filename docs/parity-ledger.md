@@ -1,5 +1,21 @@
 # WaveKernel parity ledger
 
+## WK08 · 2026-12-15 · passed on Metal
+
+Same Apple M5 release configuration, four recovery workers and inclusive
+S = 288 as WK06. Reverified frozen inputs and all three development parity
+tests before opening chromosomes 9–10. The WK06 counts and hashes reproduced.
+
+- [Held-out primary and separate challenges](poc/holdout.jsonl): 160 primary
+  and 94 challenge pair costs plus the same 254 in reverse-complement
+  orientation. Metal completed 366; WFA2 recovered 142. Zero raw, status,
+  orientation or merged disagreements. Reverse complements are controls,
+  not extra observations.
+- [Timing runs and commands](poc/wavekernel-benchmark.md): every Metal
+  trial completed all pairs on device; no errors, raw disagreements or
+  final disagreements in smoke or full runs. Only the development split
+  entered maize timings.
+
 ## WK06 · 2026-12-15 · passed on Metal
 
 [Issue #8](https://github.com/maize-genetics/wavekernel/issues/8) ·
