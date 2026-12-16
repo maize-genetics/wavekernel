@@ -9,6 +9,8 @@ use std::{collections::HashSet, error::Error, fmt};
 
 #[cfg(feature = "wfa2")]
 pub mod cpu;
+#[cfg(feature = "gpu")]
+pub mod gpu;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {

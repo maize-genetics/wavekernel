@@ -1,0 +1,316 @@
+//! Ordered Metal transport. Receipts verify the data path, not alignment scores.
+
+mod pack;
+
+use crate::Batch;
+use bytemuck::{Pod, Zeroable};
+use pack::Packed;
+use pollster::block_on;
+use std::sync::{Arc, OnceLock, mpsc};
+use wgpu::{BufferUsages as Usage, util::StagingBelt};
+
+#[derive(Debug, thiserror::Error)]
+pub enum GpuError {
+    #[error("a hardware Metal adapter on Apple silicon is required: {0}")]
+    Unavailable(String),
+    #[error("Metal device error: {0}")]
+    Device(String),
+    #[error("pair {0} cannot fit in one Metal dispatch")]
+    TooLarge(u32),
+    #[error("invalid Metal receipt for pair {id}: {receipt:?}")]
+    InvalidReceipt { id: u32, receipt: Receipt },
+}
+
+/// Matches Receipt in round_trip.wgsl. The hashes are 32-bit FNV-1a.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct Receipt {
+    pub id: u32,
+    pub query_len: u32,
+    pub candidate_len: u32,
+    pub query_hash: u32,
+    pub candidate_hash: u32,
+    status: u32,
+}
+
+pub struct RoundTrip {
+    pub results: Vec<Receipt>,
+    pub dispatches: usize,
+}
+
+/// Open once per device. Calls finish readback before reusing the buffers.
+pub struct GpuBatch {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    pipeline: wgpu::ComputePipeline,
+    failure: Arc<OnceLock<String>>,
+    packed: Packed,
+    staging: StagingBelt,
+    buffers: Option<Buffers>,
+}
+
+impl GpuBatch {
+    pub fn new() -> Result<Self, GpuError> {
+        if !cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            || !wgpu::Instance::enabled_backend_features().contains(wgpu::Backends::METAL)
+        {
+            return Err(GpuError::Unavailable("unsupported target".into()));
+        }
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::METAL,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = block_on(instance.request_adapter(&Default::default()))
+            .map_err(|e| GpuError::Unavailable(e.to_string()))?;
+        let info = adapter.get_info();
+        if info.backend != wgpu::Backend::Metal
+            || !matches!(
+                info.device_type,
+                wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu
+            )
+        {
+            return Err(GpuError::Unavailable(format!("{info:?}")));
+        }
+        eprintln!(
+            "chip/adapter: {} ({:?}), backend: {:?}",
+            info.name, info.device_type, info.backend
+        );
+        log_limits("adapter", &adapter.limits());
+        let (device, queue) = block_on(adapter.request_device(&Default::default()))
+            .map_err(|e| GpuError::Device(e.to_string()))?;
+        log_limits("device", &device.limits());
+
+        // Keep the first asynchronous failure visible on this and future calls.
+        let failure = Arc::new(OnceLock::new());
+        let lost = failure.clone();
+        device.set_device_lost_callback(move |reason, message| {
+            let _ = lost.set(format!("device lost ({reason:?}): {message}"));
+        });
+        let errors = failure.clone();
+        device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+            let _ = errors.set(error.to_string());
+        }));
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("round trip"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("gpu/round_trip.wgsl").into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("round trip"),
+            layout: None,
+            module: &module,
+            entry_point: Some("round_trip"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let gpu = Self {
+            staging: StagingBelt::new(device.clone(), 64 * 1024),
+            device,
+            queue,
+            pipeline,
+            failure,
+            packed: Packed::default(),
+            buffers: None,
+        };
+        gpu.check_device()?;
+        Ok(gpu)
+    }
+
+    pub fn limits(&self) -> wgpu::Limits {
+        self.device.limits()
+    }
+
+    fn check_device(&self) -> Result<(), GpuError> {
+        match self.failure.get() {
+            Some(error) => Err(GpuError::Device(error.clone())),
+            None => Ok(()),
+        }
+    }
+
+    /// Check status, ID and lengths in input order. The caller can compare
+    /// the returned hashes with the original bytes without reusing the packer.
+    pub fn round_trip(&mut self, batch: &Batch<'_>) -> Result<RoundTrip, GpuError> {
+        self.check_device()?;
+        let limits = self.limits();
+        let mut results = Vec::with_capacity(batch.pairs.len());
+        let mut dispatches = 0;
+        while results.len() < batch.pairs.len() {
+            let start = results.len();
+            self.packed.fill(&batch.pairs[start..], &limits)?;
+            self.dispatch(&mut results)?;
+            dispatches += 1;
+            for (pair, &receipt) in batch.pairs[start..].iter().zip(&results[start..]) {
+                if receipt.status != 1
+                    || receipt.id != pair.id()
+                    || receipt.query_len as usize != pair.query().len()
+                    || receipt.candidate_len as usize != pair.candidate().len()
+                {
+                    return Err(GpuError::InvalidReceipt {
+                        id: pair.id(),
+                        receipt,
+                    });
+                }
+            }
+        }
+        Ok(RoundTrip {
+            results,
+            dispatches,
+        })
+    }
+
+    fn ensure_buffers(&mut self) -> Result<(), GpuError> {
+        let count = self.packed.inputs.len() as u64;
+        let bytes = self.packed.bases.len() as u64;
+        let (old_count, old_bytes) = self.buffers.as_ref().map_or((0, 0), |b| {
+            (
+                b.results.size() / size_of::<Receipt>() as u64,
+                b.bases.size(),
+            )
+        });
+        if count > old_count || bytes > old_bytes {
+            self.buffers = Some(Buffers::new(
+                &self.device,
+                &self.pipeline,
+                old_count.max(count),
+                old_bytes.max(bytes),
+            ));
+            self.check_device()?;
+        }
+        Ok(())
+    }
+
+    fn dispatch(&mut self, results: &mut Vec<Receipt>) -> Result<(), GpuError> {
+        self.ensure_buffers()?;
+        let inputs = bytemuck::cast_slice(&self.packed.inputs);
+        let count = self.packed.inputs.len();
+        let bytes = (count * size_of::<Receipt>()) as u64;
+        let buffers = self.buffers.as_ref().unwrap();
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        for (target, data) in [
+            (&buffers.inputs, inputs),
+            (&buffers.bases, self.packed.bases.as_slice()),
+        ] {
+            let size = wgpu::BufferSize::new(data.len() as u64).unwrap();
+            self.staging
+                .write_buffer(&mut encoder, target, 0, size)
+                .copy_from_slice(data);
+        }
+        self.staging.finish();
+        // Zero is not a success status. A missed write cannot reuse an old receipt.
+        encoder.clear_buffer(&buffers.results, 0, Some(bytes));
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &buffers.group, &[]);
+            pass.dispatch_workgroups(count as u32, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&buffers.results, 0, &buffers.readback, 0, bytes);
+        let submission = self.queue.submit([encoder.finish()]);
+        self.check_device()?;
+        if submission.is_none() {
+            return Err(GpuError::Device("submission failed".into()));
+        }
+        self.staging.recall();
+        self.readback(&buffers.readback, bytes, results)
+    }
+
+    fn readback(
+        &self,
+        buffer: &wgpu::Buffer,
+        bytes: u64,
+        results: &mut Vec<Receipt>,
+    ) -> Result<(), GpuError> {
+        let slice = buffer.slice(..bytes);
+        let (send, recv) = mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = send.send(result);
+        });
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| GpuError::Device(format!("poll: {e}")))?;
+        self.check_device()?;
+        recv.try_recv()
+            .map_err(|e| GpuError::Device(format!("readback callback: {e}")))?
+            .map_err(|e| GpuError::Device(format!("map: {e}")))?;
+        let read = slice
+            .get_mapped_range()
+            .map(|mapped| results.extend_from_slice(bytemuck::cast_slice(&mapped)))
+            .map_err(|e| GpuError::Device(format!("readback: {e}")));
+        buffer.unmap();
+        read
+    }
+}
+
+struct Buffers {
+    inputs: wgpu::Buffer,
+    bases: wgpu::Buffer,
+    results: wgpu::Buffer,
+    readback: wgpu::Buffer,
+    group: wgpu::BindGroup,
+}
+
+impl Buffers {
+    fn new(
+        device: &wgpu::Device,
+        pipeline: &wgpu::ComputePipeline,
+        count: u64,
+        payload: u64,
+    ) -> Self {
+        let buffer = |label, size, usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let upload = Usage::STORAGE | Usage::COPY_DST;
+        let bytes = count * size_of::<Receipt>() as u64;
+        let inputs = buffer("pairs", count * size_of::<pack::Input>() as u64, upload);
+        let bases = buffer("bases", payload, upload);
+        let results = buffer("receipts", bytes, upload | Usage::COPY_SRC);
+        let readback = buffer("readback", bytes, Usage::MAP_READ | Usage::COPY_DST);
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("round trip"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: inputs.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: bases.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: results.as_entire_binding(),
+                },
+            ],
+        });
+        Self {
+            inputs,
+            bases,
+            results,
+            readback,
+            group,
+        }
+    }
+}
+
+fn log_limits(label: &str, limits: &wgpu::Limits) {
+    eprintln!(
+        "{label}: workgroup storage={} B, size_x={}, invocations={}, groups/dimension={}, buffer={} B, storage binding={} B",
+        limits.max_compute_workgroup_storage_size,
+        limits.max_compute_workgroup_size_x,
+        limits.max_compute_invocations_per_workgroup,
+        limits.max_compute_workgroups_per_dimension,
+        limits.max_buffer_size,
+        limits.max_storage_buffer_binding_size,
+    );
+}
+
+#[cfg(all(test, not(all(target_os = "macos", target_arch = "aarch64"))))]
+#[test]
+fn unsupported_targets_report_unavailable() {
+    assert!(matches!(GpuBatch::new(), Err(GpuError::Unavailable(_))));
+}
