@@ -7,6 +7,7 @@
 
 use std::{collections::HashSet, error::Error, fmt};
 
+pub mod bench;
 #[cfg(feature = "wfa2")]
 pub mod cpu;
 #[cfg(all(feature = "gpu", feature = "wfa2"))]

@@ -39,3 +39,18 @@ test cases and checksums. With the WK03 build prerequisites installed:
 cargo test --locked --release --all-features --test parity -- --nocapture
 ```
 
+## Benchmarks
+
+Check the [WK07 report format and comparison rule](docs/handoffs/WK07.md)
+headlessly. After parity passes, run a smoke check on Apple silicon:
+
+```sh
+cargo test --locked --test bench_report
+cargo run --locked --release --all-features -- bench --smoke
+```
+
+The runner writes JSON Lines to stdout. Use `--workers N` for the CPU pool
+and recovery, or `--maize` for separate frozen development workloads. For
+the full matrix use `bench --full`; add `--parity-verified` only after
+verifying this machine and build. Smoke runs never declare winners.
+

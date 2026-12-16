@@ -44,6 +44,10 @@ impl ExactScorer {
         self.gpu.score_limit()
     }
 
+    pub fn adapter_info(&self) -> wgpu::AdapterInfo {
+        self.gpu.adapter_info()
+    }
+
     pub fn score(&mut self, batch: &Batch<'_>) -> Result<ExactBatch, ExactError> {
         recover(batch, self.score_limit(), self.gpu.score(batch), |subset| {
             self.cpu.score(subset)
