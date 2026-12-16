@@ -1,0 +1,11 @@
+[package]
+name = "wavekernel"
+version = "0.1.0"
+edition = "2024"
+description = "A CPU and Metal wavefront alignment experiment for Apple silicon"
+publish = false
+
+[features]
+default = []
+gpu = []
+wfa2 = []
