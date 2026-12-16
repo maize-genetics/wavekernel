@@ -98,6 +98,7 @@ struct Transport<R> {
     pipeline: wgpu::ComputePipeline,
     failure: Arc<OnceLock<String>>,
     packed: Packed,
+    pairs_per_group: u32,
     staging: StagingBelt,
     buffers: Option<Buffers>,
 }
@@ -177,6 +178,7 @@ impl<R: Pod> Transport<R> {
             pipeline,
             failure,
             packed: Packed::default(),
+            pairs_per_group: 1,
             buffers: None,
         };
         gpu.check_device()?;
@@ -200,9 +202,13 @@ impl<R: Pod> Transport<R> {
         let mut results = Vec::with_capacity(pairs.len());
         let mut dispatches = 0;
         while results.len() < pairs.len() {
-            self.packed.fill::<R>(&pairs[results.len()..], &limits)?;
+            let count = self.packed.fill::<R>(
+                &pairs[results.len()..],
+                &limits,
+                self.pairs_per_group as usize,
+            )?;
             trace.mark(|p| &mut p.packing_ns);
-            self.dispatch(&mut results, trace)?;
+            self.dispatch(count, &mut results, trace)?;
             dispatches += 1;
         }
         Ok((results, dispatches))
@@ -226,10 +232,14 @@ impl<R: Pod> Transport<R> {
         Ok(())
     }
 
-    fn dispatch(&mut self, results: &mut Vec<R>, trace: &mut impl Trace) -> Result<(), GpuError> {
+    fn dispatch(
+        &mut self,
+        count: usize,
+        results: &mut Vec<R>,
+        trace: &mut impl Trace,
+    ) -> Result<(), GpuError> {
         self.ensure_buffers()?;
         let inputs = bytemuck::cast_slice(&self.packed.inputs);
-        let count = self.packed.inputs.len();
         let bytes = (count * size_of::<R>()) as u64;
         trace.transfers(inputs.len() as u64, self.packed.bases.len() as u64, bytes);
         let buffers = self.buffers.as_ref().unwrap();
@@ -260,7 +270,7 @@ impl<R: Pod> Transport<R> {
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &buffers.group, &[]);
-            pass.dispatch_workgroups(count as u32, 1, 1);
+            pass.dispatch_workgroups((count as u32).div_ceil(self.pairs_per_group), 1, 1);
         }
         encoder.copy_buffer_to_buffer(&buffers.results, 0, &buffers.readback, 0, bytes);
         if let Some(t) = trace.timestamps() {

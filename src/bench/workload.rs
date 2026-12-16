@@ -141,6 +141,7 @@ impl Workload {
         }
         match (self.source, self.layout, self.length, self.edit_percent) {
             (_, "mixed", None, None) => {}
+            (Source::Synthetic, "alternating", Some(150), None) => {}
             (Source::Synthetic, "identical", Some(1000), Some(0)) => {}
             (Source::Synthetic, "grouped", Some(n), Some(rate)) if CELLS.contains(&(n, rate)) => {}
             (Source::MaizeDevelopment, "grouped", Some(150 | 1000), None) => {}
@@ -169,8 +170,9 @@ impl Workload {
         Ok(Inputs(
             (0..self.pairs)
                 .map(|i| {
-                    if let Some(mix) = self.mix {
-                        let (mut query, _) = synthetic(1000, 1, i);
+                    if self.mix.is_some() || self.layout == "alternating" {
+                        let length = self.length.unwrap();
+                        let (mut query, _) = synthetic(length, 1, i);
                         query
                             .iter_mut()
                             .filter(|b| **b == b'T')
@@ -178,9 +180,13 @@ impl Workload {
                         let mut candidate = query.clone();
                         // Every T must be paid for. Substituting just those
                         // positions attains the lower bound without any gaps.
-                        let cost = mix.cost(i);
+                        let cost = match self.mix {
+                            Some(mix) => mix.cost(i),
+                            None if i % 2 == 1 => super::groups::LIMIT as usize + 1,
+                            None => 0,
+                        };
                         for j in 0..cost {
-                            candidate[(j * 1000 / cost + i) % 1000] = b'T';
+                            candidate[(j * length / cost + i) % length] = b'T';
                         }
                         (query, candidate)
                     } else if self.layout == "identical" {

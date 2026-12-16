@@ -93,3 +93,9 @@ It pairs ordinary and profiled runs of scalar bytes, word-wise bytes and
 two-bit DNA. Only ordinary latency counts toward `--parity-verified`
 decisions. The scalar byte loop remains the default.
 
+Use `bench --pairs-per-group` for the [WK13 sharing comparison](docs/handoffs/WK13.md).
+It divides 64 lanes among one, two or four pairs at the same inclusive
+limit of 32. Mixed workloads also time grouping and restoring input order.
+Run parity before adding `--parity-verified`. Ordinary scoring still uses
+one pair per workgroup.
+

@@ -10,6 +10,7 @@ use std::{fmt::Write, fs, time::Duration};
 use wavekernel::bench::{
     capacity::LIMITS,
     extension::Extension,
+    groups,
     profile::Phases,
     widths::{CONTROL, LANES},
 };
@@ -57,6 +58,12 @@ impl Parity {
             let gpu = GpuScorer::with_extension(extension).unwrap();
             assert_eq!(gpu.score_limit(), exact.score_limit());
             variants.push(ExactScorer::with_gpu(gpu, 4).unwrap());
+        }
+        for pairs in groups::PAIRS {
+            if pairs > 1 && exact.gpu().supports_pairs_per_group(pairs, groups::LIMIT) {
+                let gpu = GpuScorer::with_pairs_per_group(pairs, groups::LIMIT).unwrap();
+                variants.push(ExactScorer::with_gpu(gpu, 4).unwrap());
+            }
         }
         println!(
             "Metal S={} seed={SEED:#x} WFA2 workers=1/4",
@@ -146,7 +153,11 @@ impl Parity {
         for scorer in &mut self.variants {
             let lanes = scorer.gpu().workgroup_size();
             let bound = scorer.score_limit();
-            let variant = format!("{lanes} lanes S={bound} {:?}", scorer.gpu().extension());
+            let variant = format!(
+                "{lanes} lanes S={bound} {:?} {} pairs/group",
+                scorer.gpu().extension(),
+                scorer.gpu().pairs_per_group()
+            );
             let actual = scorer
                 .score(&batch)
                 .unwrap_or_else(|e| fail(format!("{variant}: {e}")));
@@ -279,6 +290,54 @@ fn profiling_preserves_order_scores_and_recovery_across_dispatches() {
             assert_eq!(scored.results, expected.results);
             assert_eq!(host_only.gpu_compute_ns, None);
             pairs.extend((0..groups).map(|i| Pair::new(i + 100, b"A", b"A").unwrap()));
+        }
+    }
+}
+
+#[test]
+fn shared_groups_recover_only_misses_across_uneven_dispatches() {
+    let mut oracle = CpuScorer::new(1).unwrap();
+    let control = GpuScorer::new().unwrap();
+    let s = groups::LIMIT as usize;
+    let a = vec![b'A'; s + 1];
+    let t = vec![b'T'; s + 1];
+    for pairs in groups::PAIRS {
+        if !control.supports_pairs_per_group(pairs, groups::LIMIT) {
+            continue;
+        }
+        let gpu = GpuScorer::with_pairs_per_group(pairs, groups::LIMIT).unwrap();
+        let split = (gpu.limits().1.max_compute_workgroups_per_dimension * pairs) as usize;
+        let mut exact = ExactScorer::with_gpu(gpu, 4).unwrap();
+        for len in [split + 3, 1, 7, 6, 5, 3] {
+            let batch = Batch::new(
+                (0..len)
+                    .map(|i| {
+                        let id = u32::MAX - i as u32;
+                        if i + 5 < len {
+                            Pair::new(id, b"A", b"A").unwrap()
+                        } else {
+                            let n = [s + 1, 0, s, s + 1, 1][len - i - 1];
+                            Pair::new(id, &a[..n], &t[..n]).unwrap()
+                        }
+                    })
+                    .collect(),
+            )
+            .unwrap();
+            let mut expected = oracle.score(&batch).unwrap();
+            let actual = exact.score(&batch).unwrap();
+            assert_eq!(actual.results, expected);
+            let mut misses = 0;
+            for result in &mut expected {
+                if matches!(result.score, Score::Complete(c) if c > groups::LIMIT) {
+                    result.score = Score::OverLimit;
+                    misses += 1;
+                }
+            }
+            assert_eq!(actual.raw_gpu, expected);
+            assert_eq!(
+                (actual.gpu_completed, actual.fallback_count),
+                (len - misses, misses)
+            );
         }
     }
 }

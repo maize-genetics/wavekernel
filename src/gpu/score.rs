@@ -5,6 +5,7 @@ use super::{
 use crate::bench::{
     capacity::LIMITS,
     extension::Extension,
+    groups::PAIRS,
     profile::Phases,
     widths::{CONTROL, LANES},
 };
@@ -21,13 +22,14 @@ fn score_limit(storage: u32) -> u32 {
 
 // WGSL rounds each workgroup variable separately, not each nested Row.
 // Keep the original conservative default above for the frozen control.
-fn storage_bytes(limit: u32) -> u32 {
-    let row = 4 * (2 * limit + 3);
+fn storage_bytes(limit: u32, pairs: u32) -> u32 {
+    // Each array contains all slots. Up to four completion words fit in 16 B.
+    let row = 4 * (2 * limit + 3) * pairs;
     (3 * row).next_multiple_of(16) + 2 * (2 * row).next_multiple_of(16) + 16
 }
 
-fn supports_limit(limit: u32, storage: u32) -> bool {
-    LIMITS.contains(&limit) && storage_bytes(limit) <= storage
+fn supports_limit(limit: u32, pairs: u32, storage: u32) -> bool {
+    LIMITS.contains(&limit) && PAIRS.contains(&pairs) && storage_bytes(limit, pairs) <= storage
 }
 
 #[repr(C)]
@@ -72,21 +74,39 @@ impl GpuScorer {
 
     /// Experimental one-pair pipeline. Only the lane count and stride change.
     pub fn with_workgroup_size(lanes: u32) -> Result<Self, GpuError> {
-        Self::build(false, lanes, None, Extension::Byte)
+        Self::build(false, lanes, None, Extension::Byte, 1)
     }
 
     /// Compile the same 64-lane shader with a fixed inclusive cost bound.
     pub fn with_score_limit(limit: u32) -> Result<Self, GpuError> {
-        Self::build(false, CONTROL, Some(limit), Extension::Byte)
+        Self::with_pairs_per_group(1, limit)
+    }
+
+    /// Split 64 lanes evenly among independent alignments at a fixed bound.
+    pub fn with_pairs_per_group(pairs: u32, limit: u32) -> Result<Self, GpuError> {
+        Self::build(false, CONTROL, Some(limit), Extension::Byte, pairs)
+    }
+
+    pub fn pairs_per_group(&self) -> u32 {
+        self.transport.pairs_per_group
+    }
+
+    pub fn supports_pairs_per_group(&self, pairs: u32, limit: u32) -> bool {
+        self.supports_workgroup_size(CONTROL)
+            && supports_limit(
+                limit,
+                pairs,
+                self.limits().1.max_compute_workgroup_storage_size,
+            )
     }
 
     /// Compile the selected host encoding and match loop as one configuration.
     pub fn with_extension(extension: Extension) -> Result<Self, GpuError> {
-        Self::build(false, CONTROL, None, extension)
+        Self::build(false, CONTROL, None, extension, 1)
     }
 
     pub fn with_extension_profiled(extension: Extension) -> Result<Self, GpuError> {
-        Self::build(true, CONTROL, None, extension)
+        Self::build(true, CONTROL, None, extension, 1)
     }
 
     pub fn extension(&self) -> Extension {
@@ -103,6 +123,7 @@ impl GpuScorer {
         lanes: u32,
         requested: Option<u32>,
         extension: Extension,
+        pairs: u32,
     ) -> Result<Self, GpuError> {
         let (device, queue, adapter_limits) = open(profiling)?;
         let limits = device.limits();
@@ -114,9 +135,9 @@ impl GpuScorer {
         }
         let storage = limits.max_compute_workgroup_storage_size;
         let limit = requested.unwrap_or_else(|| score_limit(storage));
-        if requested.is_some() && !supports_limit(limit, storage) {
+        if requested.is_some() && !supports_limit(limit, pairs, storage) {
             return Err(GpuError::Unavailable(format!(
-                "unsupported score limit {limit} (granted {storage} bytes)"
+                "unsupported score limit {limit} with {pairs} pairs per group (granted {storage} bytes)"
             )));
         }
         if limit == 0 {
@@ -130,10 +151,11 @@ impl GpuScorer {
         };
         let bits = if extension == Extension::TwoBit { 2 } else { 8 };
         let shader = format!(
-            "const LIMIT: i32 = {limit};\nconst LANES = {lanes};\nconst BITS = {bits}u;\n{extend}\n{}",
+            "const LIMIT: i32 = {limit};\nconst LANES = {lanes};\nconst PAIRS = {pairs};\nconst BITS = {bits}u;\n{extend}\n{}",
             include_str!("score.wgsl")
         );
         let mut transport = Transport::new(device, queue, "score", &shader)?;
+        transport.pairs_per_group = pairs;
         transport.packed.extension = extension;
         let timestamps = Timestamps::new(&transport.device, &transport.queue);
         transport.check_device()?;
@@ -154,6 +176,7 @@ impl GpuScorer {
     pub fn supports_score_limit(&self, limit: u32) -> bool {
         supports_limit(
             limit,
+            self.pairs_per_group(),
             self.transport
                 .device
                 .limits()
@@ -163,7 +186,7 @@ impl GpuScorer {
 
     /// Workgroup storage charged against the granted device limit.
     pub fn workgroup_storage_bytes(&self) -> u32 {
-        storage_bytes(self.limit)
+        storage_bytes(self.limit, self.pairs_per_group())
     }
 
     pub fn adapter_info(&self) -> wgpu::AdapterInfo {
@@ -247,20 +270,30 @@ mod tests {
         assert_eq!(score_limit(16_384), 288);
         for storage in 2048..=32_768 {
             let limit = score_limit(storage);
-            assert!(storage_bytes(limit) <= storage);
+            assert!(storage_bytes(limit, 1) <= storage);
         }
     }
 
     #[test]
     fn fixed_limits_require_exact_rounded_storage() {
         for (limit, bytes) in [(32, 1920), (64, 3712), (128, 7296), (288, 16256)] {
-            assert_eq!(storage_bytes(limit), bytes);
-            assert!(supports_limit(limit, bytes));
-            assert!(!supports_limit(limit, bytes - 1));
+            assert_eq!(storage_bytes(limit, 1), bytes);
+            assert!(supports_limit(limit, 1, bytes));
+            assert!(!supports_limit(limit, 1, bytes - 1));
         }
         for invalid in [0, 33, 256, u32::MAX] {
-            assert!(!supports_limit(invalid, u32::MAX));
+            assert!(!supports_limit(invalid, 1, u32::MAX));
         }
+        for pairs in [0, 3, 8, u32::MAX] {
+            assert!(!supports_limit(32, pairs, u32::MAX));
+        }
+        for (pairs, bytes) in [(2, 3776), (4, 7520)] {
+            assert_eq!(storage_bytes(32, pairs), bytes);
+            assert!(supports_limit(32, pairs, bytes));
+            assert!(!supports_limit(32, pairs, bytes - 1));
+        }
+        assert!(supports_limit(128, 2, 16384));
+        assert!(!supports_limit(128, 4, 16384));
     }
 
     #[test]

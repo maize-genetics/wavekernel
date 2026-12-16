@@ -13,6 +13,7 @@ const HELP: &str = concat!(
        wavekernel bench --workgroup-sizes [--workers N] [--parity-verified]
        wavekernel bench --score-limits [--workers N] [--parity-verified]
        wavekernel bench --extensions [--workers N] [--parity-verified]
+       wavekernel bench --pairs-per-group [--workers N] [--parity-verified]
 
 Options:
   -h, --help     Print help
@@ -28,6 +29,7 @@ Benchmarks write JSON Lines to stdout.
   --workgroup-sizes  Compare 16, 32, 64 and 128 lanes against the 64-lane control
   --score-limits     Compare inclusive costs 32, 64, 128 and 288 with recovery
   --extensions       Compare byte, word-wise byte and two-bit match extension
+  --pairs-per-group  Compare 1, 2 and 4 pairs per 64 lanes at score limit 32
   --workers N        CPU pool and recovery workers (default 4, minimum 2)
   --maize            Frozen development inputs instead of synthetic inputs
   --parity-verified  Enable release decisions after parity (full or kernel comparisons)"

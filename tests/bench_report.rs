@@ -7,8 +7,8 @@ use std::{
 use wavekernel::{
     Batch, PairResult, Score,
     bench::{
-        Engine, Engines, Output, Source, TRIALS, capacity, extension, measure, plan, profile,
-        widths,
+        Engine, Engines, Output, Source, TRIALS, capacity, extension, groups, measure, plan,
+        profile, widths,
     },
 };
 
@@ -34,6 +34,7 @@ struct Double {
     lanes: u32,
     limit: u32,
     extension: extension::Extension,
+    group_sweep: bool,
 }
 
 impl Double {
@@ -47,6 +48,7 @@ impl Double {
             lanes: widths::CONTROL,
             limit: 10,
             extension: extension::Extension::Byte,
+            group_sweep: false,
         }
     }
 }
@@ -71,6 +73,15 @@ impl extension::ExtensionEngines for Double {
     fn select_extension(&mut self, variant: extension::Extension) -> Result<(), String> {
         assert!(!self.timing.get());
         self.extension = variant;
+        Ok(())
+    }
+}
+
+impl groups::GroupEngines for Double {
+    fn select_pairs(&mut self, pairs: u32) -> Result<(), String> {
+        assert!(!self.timing.get());
+        assert!(groups::PAIRS.contains(&pairs));
+        self.group_sweep = true;
         Ok(())
     }
 }
@@ -103,7 +114,9 @@ impl Engines for Double {
         let results = batch
             .score_with::<()>(|pairs| {
                 let ptr = pairs.as_ptr() as usize;
-                assert_eq!(*self.input.get_or_insert(ptr), ptr);
+                if !self.group_sweep {
+                    assert_eq!(*self.input.get_or_insert(ptr), ptr);
+                }
                 Ok(pairs
                     .iter()
                     .map(|p| PairResult {
@@ -552,6 +565,47 @@ fn extension_trials_separate_diagnostics_and_require_complete_timestamps() {
 }
 
 #[test]
+fn shared_groups_pair_orders_restore_results_and_record_individual_latencies() {
+    let workloads = groups::plan();
+    assert_eq!(workloads.len(), 5);
+    let mut work = workloads[2];
+    assert_eq!(work.layout, "alternating");
+    work.pairs = 32;
+    let mut engine = Double::new(Scenario::Normal);
+    engine.limit = groups::LIMIT;
+    let run = |mut e: Double, pairs: &[u32]| groups::measure(&mut e, work, pairs, true);
+    let rows = run(engine.clone(), &groups::PAIRS).unwrap();
+    assert_eq!(rows.len(), 2 + TRIALS * 6);
+    let summary = rows.last().unwrap();
+    assert_eq!(summary["valid"], true);
+    assert_eq!(summary["eligible"], false);
+    for (i, stats) in summary["statistics"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(stats["pairs_per_group"], groups::PAIRS[i % 3]);
+        assert_eq!(stats["grouped"], i >= 3);
+        assert_eq!(stats["gpu_completed"], 16);
+        assert_eq!(stats["fallback_count"], 16);
+        assert_eq!(stats["p95_batch_ns"], 250_000);
+        assert_eq!(
+            stats["outcome"],
+            if i == 0 { "baseline" } else { "inconclusive" }
+        );
+    }
+    for row in &rows[1..rows.len() - 1] {
+        assert_eq!(row["batch_ns"].as_array().unwrap().len(), 10);
+        assert_eq!(row["fallback_count"], 160);
+        if row["grouped"] == false {
+            assert_eq!(row["grouping_ns"], 0);
+        }
+    }
+    assert!(run(engine.clone(), &[2, 4]).is_err());
+    assert!(run(engine.clone(), &[1, 3]).is_err());
+    assert!(run(engine.clone(), &[1, 2, 2]).is_err());
+    engine.scenario = Scenario::WrongOrder;
+    let rows = run(engine, &[1]).unwrap();
+    assert_eq!(rows.last().unwrap()["valid"], false);
+}
+
+#[test]
 fn invalid_bench_arguments_are_usage_errors() {
     for args in [
         &["bench"][..],
@@ -570,6 +624,8 @@ fn invalid_bench_arguments_are_usage_errors() {
         &["bench", "--extensions", "--maize"],
         &["bench", "--extensions", "--score-limits"],
         &["bench", "--extensions", "--profile-metal"],
+        &["bench", "--pairs-per-group", "--extensions"],
+        &["bench", "--pairs-per-group", "--maize"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
             .args(args)

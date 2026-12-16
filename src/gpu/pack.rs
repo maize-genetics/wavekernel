@@ -51,11 +51,16 @@ fn append_two_bit(dst: &mut Vec<u8>, offset: usize, mut seq: &[u8]) {
 impl Packed {
     /// Pack the longest whole-pair prefix that fits one dispatch. The padded
     /// payload must fit the binding; leave room for x + 1 in base coordinates.
-    pub fn fill<R>(&mut self, pairs: &[Pair<'_>], limits: &wgpu::Limits) -> Result<(), GpuError> {
+    pub fn fill<R>(
+        &mut self,
+        pairs: &[Pair<'_>],
+        limits: &wgpu::Limits,
+        per_group: usize,
+    ) -> Result<usize, GpuError> {
         self.inputs.clear();
         self.bases.clear();
         let Some(first) = pairs.first() else {
-            return Ok(());
+            return Ok(0);
         };
         let bytes = limits
             .max_buffer_size
@@ -68,9 +73,11 @@ impl Packed {
         } else {
             bytes
         };
-        let count = (limits.max_compute_workgroups_per_dimension as usize)
-            .min(bytes / size_of::<Input>())
-            .min(bytes / size_of::<R>());
+        // Reserve enough input and output space for the entire last group.
+        let groups = (limits.max_compute_workgroups_per_dimension as usize)
+            .min(bytes / size_of::<Input>() / per_group)
+            .min(bytes / size_of::<R>() / per_group);
+        let count = groups * per_group;
 
         let mut offset = 0;
         for pair in pairs.iter().take(count) {
@@ -103,7 +110,12 @@ impl Packed {
         // Storage bindings must be nonempty, even for all-empty pairs.
         self.bases
             .resize(self.bases.len().max(1).next_multiple_of(4), 0);
-        Ok(())
+        // Fill unused slots with empty pairs (cost zero), never stale metadata
+        // from a larger dispatch. Only the real prefix is read back.
+        let real = self.inputs.len();
+        self.inputs
+            .resize(real.next_multiple_of(per_group), Input::zeroed());
+        Ok(real)
     }
 }
 
@@ -127,7 +139,7 @@ mod tests {
                     Pair::new(4, &seq[..len], &seq[1..34]).unwrap(),
                     Pair::new(5, b"G", b"").unwrap(),
                 ];
-                packed.fill::<[u32; 3]>(&pairs, &limits).unwrap();
+                packed.fill::<[u32; 3]>(&pairs, &limits, 1).unwrap();
                 let mut pos = 0;
                 for (p, input) in pairs.iter().zip(&packed.inputs) {
                     for (source, offset) in [
@@ -149,7 +161,7 @@ mod tests {
             }
         }
         packed
-            .fill::<Receipt>(&[Pair::new(0, b"", b"").unwrap()], &limits)
+            .fill::<Receipt>(&[Pair::new(0, b"", b"").unwrap()], &limits, 1)
             .unwrap();
         assert_eq!(packed.bases, [0; 4]);
     }
@@ -166,15 +178,15 @@ mod tests {
         };
         let full = Pair::new(1, &[b'G'; 191], b"T").unwrap();
         let next = Pair::new(2, b"A", b"C").unwrap();
-        packed.fill::<Receipt>(&[full, next], &limits).unwrap();
+        packed.fill::<Receipt>(&[full, next], &limits, 1).unwrap();
         assert_eq!(packed.inputs.len(), 1);
         assert_eq!(packed.bases.len(), 48);
-        packed.fill::<Receipt>(&[next], &limits).unwrap();
+        packed.fill::<Receipt>(&[next], &limits, 1).unwrap();
         assert_eq!(packed.inputs[0].query_offset, 0);
         assert_eq!(packed.bases, [4, 0, 0, 0]);
         let oversized = Pair::new(42, &[b'A'; 192], b"G").unwrap();
         assert!(matches!(
-            packed.fill::<Receipt>(&[oversized], &limits),
+            packed.fill::<Receipt>(&[oversized], &limits, 1),
             Err(GpuError::TooLarge(42))
         ));
     }
@@ -190,16 +202,16 @@ mod tests {
             Pair::new(3, b"C", b"GA").unwrap(),
         ];
         let mut packed = Packed::default();
-        packed.fill::<Receipt>(&pairs, &limits).unwrap();
+        packed.fill::<Receipt>(&pairs, &limits, 1).unwrap();
         assert_eq!(packed.inputs.len(), 1);
         assert_eq!(packed.bases.len(), 48);
-        packed.fill::<Receipt>(&pairs[1..], &limits).unwrap();
+        packed.fill::<Receipt>(&pairs[1..], &limits, 1).unwrap();
         assert_eq!(packed.inputs[0].query_offset, 0);
         assert_eq!(packed.inputs[0].candidate_offset, 1);
         assert_eq!(packed.bases, b"CGA\0");
         let oversized = Pair::new(42, &[b'A'; 48], b"G").unwrap();
         assert!(matches!(
-            packed.fill::<Receipt>(&[oversized], &limits),
+            packed.fill::<Receipt>(&[oversized], &limits, 1),
             Err(GpuError::TooLarge(42))
         ));
     }
@@ -212,13 +224,39 @@ mod tests {
             ..Default::default()
         };
         let mut packed = Packed::default();
-        packed.fill::<Receipt>(&pairs, &limits).unwrap();
+        packed.fill::<Receipt>(&pairs, &limits, 1).unwrap();
         assert_eq!(packed.inputs.len(), 2);
         assert_eq!(packed.bases, [0; 4]);
-        packed.fill::<[u32; 3]>(&pairs, &limits).unwrap();
+        packed.fill::<[u32; 3]>(&pairs, &limits, 1).unwrap();
         assert_eq!(packed.inputs.len(), 3);
         limits.max_compute_workgroups_per_dimension = 1;
-        packed.fill::<Receipt>(&pairs, &limits).unwrap();
+        packed.fill::<Receipt>(&pairs, &limits, 1).unwrap();
         assert_eq!(packed.inputs.len(), 1);
+    }
+
+    #[test]
+    fn shared_dispatch_reserves_padding_and_clears_reused_slots() {
+        let mut packed = Packed::default();
+        let mut limits = wgpu::Limits {
+            max_compute_workgroups_per_dimension: 1,
+            ..Default::default()
+        };
+        let pairs = [Pair::new(3, b"A", b"T").unwrap(); 9];
+        assert_eq!(packed.fill::<Receipt>(&pairs, &limits, 4).unwrap(), 4);
+        limits.max_compute_workgroups_per_dimension = 3;
+        limits.max_buffer_size = 168; // seven receipts, only one full group
+        assert_eq!(packed.fill::<Receipt>(&pairs, &limits, 4).unwrap(), 4);
+        assert_eq!(packed.fill::<Receipt>(&pairs[..1], &limits, 4).unwrap(), 1);
+        assert_eq!(packed.inputs.len(), 4);
+        assert!(
+            packed.inputs[1..]
+                .iter()
+                .all(|i| i.query_len == 0 && i.candidate_len == 0)
+        );
+        limits.max_buffer_size = 95;
+        assert!(matches!(
+            packed.fill::<Receipt>(&pairs, &limits, 4),
+            Err(GpuError::TooLarge(3))
+        ));
     }
 }

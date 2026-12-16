@@ -3,7 +3,7 @@ use std::{
     ffi::OsString,
     process::{Command, ExitCode},
 };
-use wavekernel::bench::{self, Source, capacity, extension, profile, widths};
+use wavekernel::bench::{self, Source, capacity, extension, groups, profile, widths};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -13,6 +13,7 @@ enum Mode {
     WorkgroupSizes,
     ScoreLimits,
     Extensions,
+    PairsPerGroup,
 }
 
 struct Options {
@@ -29,6 +30,7 @@ impl Options {
             Mode::WorkgroupSizes => widths::plan(),
             Mode::ScoreLimits => capacity::plan(),
             Mode::Extensions => extension::plan(),
+            Mode::PairsPerGroup => groups::plan(),
             _ => bench::plan(self.source, self.mode == Mode::Full),
         }
     }
@@ -47,6 +49,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             "--workgroup-sizes" if mode.is_none() => mode = Some(Mode::WorkgroupSizes),
             "--score-limits" if mode.is_none() => mode = Some(Mode::ScoreLimits),
             "--extensions" if mode.is_none() => mode = Some(Mode::Extensions),
+            "--pairs-per-group" if mode.is_none() => mode = Some(Mode::PairsPerGroup),
             "--workers" if workers.is_none() => {
                 workers = Some(args.next()?.to_str()?.parse().ok()?)
             }
@@ -103,7 +106,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
     });
     if matches!(
         config.mode,
-        Mode::ProfileMetal | Mode::WorkgroupSizes | Mode::Extensions
+        Mode::ProfileMetal | Mode::WorkgroupSizes | Mode::Extensions | Mode::PairsPerGroup
     ) {
         header["source"] = json!([Source::Synthetic, Source::MaizeDevelopment]);
         header["timing"] = json!("paired_host_end_to_end");
@@ -113,7 +116,15 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         header["encoding"] = json!("byte");
         header["profiling"] = json!(false);
     }
-    if config.mode == Mode::Extensions {
+    if config.mode == Mode::PairsPerGroup {
+        header["schema"] = json!("wavekernel-pairs-per-group-v1");
+        header["mode"] = json!("pairs_per_group");
+        header["requested_pairs_per_group"] = json!(groups::PAIRS);
+        header["lanes"] = json!(widths::CONTROL);
+        header["score_limit"] = json!(groups::LIMIT);
+        header["encoding"] = json!("byte");
+        header["profiling"] = json!(false);
+    } else if config.mode == Mode::Extensions {
         header["schema"] = json!("wavekernel-extensions-v1");
         header["mode"] = json!("extensions");
         header["extensions"] = json!(extension::VARIANTS);
@@ -194,15 +205,22 @@ mod hardware {
     }
 
     impl Hardware {
-        fn select(&mut self, lanes: u32, limit: u32) -> Result<(), String> {
-            let matches =
-                |s: &ExactScorer| s.gpu().workgroup_size() == lanes && s.score_limit() == limit;
+        fn select(&mut self, lanes: u32, limit: u32, pairs: u32) -> Result<(), String> {
+            let matches = |s: &ExactScorer| {
+                s.gpu().workgroup_size() == lanes
+                    && s.score_limit() == limit
+                    && s.gpu().pairs_per_group() == pairs
+            };
             if !matches(&self.metal) {
                 let next = self
                     .variants
                     .iter_mut()
                     .find(|s| matches(s))
-                    .ok_or_else(|| format!("no compiled pipeline for {lanes} lanes, S={limit}"))?;
+                    .ok_or_else(|| {
+                        format!(
+                            "no compiled pipeline for {lanes} lanes, S={limit}, {pairs} pairs/group"
+                        )
+                    })?;
                 std::mem::swap(&mut self.metal, next);
             }
             Ok(())
@@ -211,13 +229,19 @@ mod hardware {
 
     impl widths::WidthEngines for Hardware {
         fn select_width(&mut self, lanes: u32) -> Result<(), String> {
-            self.select(lanes, self.metal.score_limit())
+            self.select(lanes, self.metal.score_limit(), 1)
         }
     }
 
     impl capacity::CapacityEngines for Hardware {
         fn select_limit(&mut self, limit: u32) -> Result<(), String> {
-            self.select(widths::CONTROL, limit)
+            self.select(widths::CONTROL, limit, 1)
+        }
+    }
+
+    impl groups::GroupEngines for Hardware {
+        fn select_pairs(&mut self, pairs: u32) -> Result<(), String> {
+            self.select(widths::CONTROL, groups::LIMIT, pairs)
         }
     }
 
@@ -309,19 +333,18 @@ mod hardware {
         header["device_limits"] = limits(&device);
         let mut supported = vec![];
         let mut skipped = vec![];
-        let capacity = config.mode == Mode::ScoreLimits;
-        let settings = if capacity {
-            capacity::LIMITS
-        } else {
-            widths::LANES
+        let (settings, key): (&[u32], _) = match config.mode {
+            Mode::ScoreLimits => (&capacity::LIMITS, "supported_limits"),
+            Mode::PairsPerGroup => (&groups::PAIRS, "supported_pairs_per_group"),
+            _ => (&widths::LANES, "supported_lanes"),
         };
-        for value in settings {
-            let (lanes, limit) = if capacity {
-                (widths::CONTROL, value)
-            } else {
-                (value, control.score_limit())
+        for &value in settings {
+            let (lanes, limit, pairs) = match config.mode {
+                Mode::ScoreLimits => (widths::CONTROL, value, 1),
+                Mode::PairsPerGroup => (widths::CONTROL, groups::LIMIT, value),
+                _ => (value, control.score_limit(), 1),
             };
-            if capacity && !control.supports_score_limit(limit) {
+            if config.mode == Mode::ScoreLimits && !control.supports_score_limit(limit) {
                 skipped.push(
                     json!({"score_limit":limit,"reason":"exceeds granted workgroup storage"}),
                 );
@@ -331,18 +354,27 @@ mod hardware {
                 skipped.push(json!({"lanes":lanes,"reason":"exceeds device workgroup limits"}));
                 continue;
             }
-            let gpu = if lanes != control.workgroup_size() || limit != control.score_limit() {
+            if config.mode == Mode::PairsPerGroup && !control.supports_pairs_per_group(pairs, limit)
+            {
+                skipped.push(json!({"pairs_per_group":pairs,"score_limit":limit,"reason":"exceeds granted workgroup storage"}));
+                continue;
+            }
+            let gpu = if lanes != control.workgroup_size()
+                || limit != control.score_limit()
+                || pairs != 1
+            {
                 let start = Instant::now();
-                let gpu = if capacity {
-                    GpuScorer::with_score_limit(limit)
-                } else {
+                let gpu = if config.mode == Mode::WorkgroupSizes {
                     GpuScorer::with_workgroup_size(lanes)
+                } else {
+                    GpuScorer::with_pairs_per_group(pairs, limit)
                 }
                 .map_err(|e| e.to_string())?;
                 if gpu.adapter_info() != control.adapter_info()
                     || gpu.limits() != control.limits()
                     || gpu.score_limit() != limit
                     || gpu.workgroup_size() != lanes
+                    || gpu.pairs_per_group() != pairs
                 {
                     return Err(format!(
                         "inconsistent Metal configuration at {lanes} lanes, S={limit}"
@@ -356,19 +388,15 @@ mod hardware {
             } else {
                 control
             };
-            if capacity {
-                header["workgroup_storage_bytes"][limit.to_string()] =
+            if config.mode != Mode::WorkgroupSizes {
+                header["workgroup_storage_bytes"][value.to_string()] =
                     json!(gpu.workgroup_storage_bytes());
             }
             supported.push(value);
         }
-        header[if capacity {
-            "supported_limits"
-        } else {
-            "supported_lanes"
-        }] = json!(supported);
+        header[key] = json!(supported);
         header["skipped"] = json!(skipped);
-        if capacity && !supported.contains(&capacity::CONTROL) {
+        if config.mode == Mode::ScoreLimits && !supported.contains(&capacity::CONTROL) {
             return Err("S=288 control exceeds granted workgroup storage".into());
         }
         Ok(supported)
@@ -411,7 +439,14 @@ mod hardware {
         let pool = CpuScorer::new(config.workers).map_err(|e| e.to_string())?;
         let pool_ns = start.elapsed().as_nanos();
         let start = Instant::now();
-        let metal = ExactScorer::new(config.workers).map_err(|e| e.to_string())?;
+        let metal = if config.mode == Mode::PairsPerGroup {
+            let gpu =
+                GpuScorer::with_pairs_per_group(1, groups::LIMIT).map_err(|e| e.to_string())?;
+            ExactScorer::with_gpu(gpu, config.workers)
+        } else {
+            ExactScorer::new(config.workers)
+        }
+        .map_err(|e| e.to_string())?;
         let metal_ns = start.elapsed().as_nanos();
         let info = metal.adapter_info();
         header["adapter"] = json!(info.name);
@@ -441,7 +476,10 @@ mod hardware {
         } else {
             None
         };
-        let supported = if matches!(config.mode, Mode::WorkgroupSizes | Mode::ScoreLimits) {
+        let supported = if matches!(
+            config.mode,
+            Mode::WorkgroupSizes | Mode::ScoreLimits | Mode::PairsPerGroup
+        ) {
             Some(prepare_variants(&mut engines, config, header)?)
         } else {
             None
@@ -458,10 +496,10 @@ mod hardware {
                         .map_err(|e| e.to_string())
                 })
             } else if let Some(settings) = &supported {
-                if config.mode == Mode::ScoreLimits {
-                    capacity::measure(&mut engines, work, settings, eligible)
-                } else {
-                    widths::measure(&mut engines, work, settings, eligible)
+                match config.mode {
+                    Mode::ScoreLimits => capacity::measure(&mut engines, work, settings, eligible),
+                    Mode::PairsPerGroup => groups::measure(&mut engines, work, settings, eligible),
+                    _ => widths::measure(&mut engines, work, settings, eligible),
                 }
             } else if let Some(scorer) = &mut instrumented {
                 profile::measure(&mut engines, work, |batch, phases| {

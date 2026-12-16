@@ -4,6 +4,7 @@ use common::{cost, fixtures};
 use wavekernel::bench::{
     capacity::LIMITS,
     extension::{Extension, VARIANTS},
+    groups,
     profile::Phases,
     widths::{CONTROL, LANES},
 };
@@ -175,6 +176,24 @@ fn fixed_limits_preserve_inclusive_bound_and_reuse() {
     }
 }
 
+#[test]
+fn shared_groups_preserve_bounds_partial_tails_and_split_dispatches() {
+    let control = GpuScorer::new().unwrap();
+    assert_eq!(control.pairs_per_group(), 1);
+    for limit in LIMITS {
+        for pairs in groups::PAIRS {
+            if pairs == 1 || !control.supports_pairs_per_group(pairs, limit) {
+                continue;
+            }
+            let mut gpu = GpuScorer::with_pairs_per_group(pairs, limit).unwrap();
+            assert_eq!(gpu.pairs_per_group(), pairs);
+            assert_eq!(gpu.score_limit(), limit);
+            assert_eq!(gpu.workgroup_size(), CONTROL);
+            check_bound_and_reuse(&mut gpu);
+        }
+    }
+}
+
 fn check_bound_and_reuse(gpu: &mut GpuScorer) {
     let s = gpu.score_limit() as usize;
     eprintln!("inclusive GPU score limit S = {s}");
@@ -214,7 +233,7 @@ fn check_bound_and_reuse(gpu: &mut GpuScorer) {
 
     // Cross the requested device's X dispatch limit. The first slot of the
     // second chunk must overwrite a previously successful score with a miss.
-    let count = wgpu::Limits::default().max_compute_workgroups_per_dimension;
+    let count = gpu.limits().1.max_compute_workgroups_per_dimension * gpu.pairs_per_group();
     let mut split: Vec<_> = (0..count)
         .map(|id| Pair::new(id, b"AC", b"AT").unwrap())
         .collect();

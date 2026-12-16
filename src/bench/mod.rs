@@ -1,6 +1,7 @@
 //! Paired host-latency trials. Generation, validation and reporting are untimed.
 pub mod capacity;
 pub mod extension;
+pub mod groups;
 pub mod profile;
 mod sweep;
 pub mod widths;
@@ -74,6 +75,10 @@ fn order(trial: usize) -> [Engine; 3] {
 struct Metrics {
     repeats: usize,
     elapsed_ns: u64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    batch_ns: Vec<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grouping_ns: Option<u64>,
     gpu_completed: usize,
     fallback_count: usize,
     fallback_ns: u64,
@@ -137,12 +142,28 @@ fn sample(
     oracle: &[PairResult],
     repeats: usize,
 ) -> Metrics {
+    sample_with(engines, engine, oracle, repeats, false, |e| {
+        e.score(engine, batch)
+    })
+}
+
+fn sample_with<E: Engines>(
+    engines: &mut E,
+    engine: Engine,
+    oracle: &[PairResult],
+    repeats: usize,
+    record_batches: bool,
+    mut score: impl FnMut(&mut E) -> Result<Output, String>,
+) -> Metrics {
     let mut metrics = Metrics::default();
     for _ in 0..repeats {
         let start = engines.now();
-        let output = engines.score(engine, batch);
-        let elapsed = engines.now().duration_since(start);
-        metrics.elapsed_ns += elapsed.as_nanos() as u64;
+        let output = score(engines);
+        let elapsed = engines.now().duration_since(start).as_nanos() as u64;
+        metrics.elapsed_ns += elapsed;
+        if record_batches {
+            metrics.batch_ns.push(elapsed);
+        }
         metrics.repeats += 1;
         if let Err(error) =
             output.and_then(|o| metrics.check(engine, o, oracle, engines.score_limit()))
