@@ -8,7 +8,7 @@ use wavekernel::{
     Batch, PairResult, Score,
     bench::{
         Engine, Engines, Output, Source, TRIALS, capacity, controls, crossover, extension, groups,
-        measure, plan, profile, selection, stream, widths,
+        measure, plan, profile, selection, stream, sweet_spot, widths,
     },
 };
 
@@ -35,6 +35,7 @@ struct Double {
     limit: u32,
     extension: extension::Extension,
     group_sweep: bool,
+    sweet_spot: bool,
 }
 
 impl Double {
@@ -49,6 +50,7 @@ impl Double {
             limit: 10,
             extension: extension::Extension::Byte,
             group_sweep: false,
+            sweet_spot: false,
         }
     }
 }
@@ -215,6 +217,42 @@ impl controls::ControlEngines for Double {
 }
 
 #[test]
+fn sweet_spot_checks_both_bounds_and_fresh_inputs() {
+    let cell = sweet_spot::plan()[0];
+    let run = |scenario, seed| {
+        let mut fake = Double::new(scenario);
+        fake.sweet_spot = true;
+        sweet_spot::measure(&mut fake, cell, seed)
+    };
+    let a = run(Scenario::Normal, sweet_spot::SEEDS[0]).unwrap();
+    let b = run(Scenario::Normal, sweet_spot::SEEDS[1]).unwrap();
+    assert_ne!(a["checksum"], b["checksum"]);
+    assert_eq!(a["over_128"], 500);
+    assert_eq!(a["over_288"], 0);
+    assert_eq!(a["mock"], true);
+    let trials = a["trials"].as_array().unwrap();
+    assert_eq!(trials.len(), 4 * TRIALS);
+    for trial in trials {
+        let m = &trial["metrics"];
+        let method = trial["method"].as_str().unwrap();
+        assert_eq!(m["elapsed_ns"], 2_000_000);
+        assert_eq!(m["repeats"], if method.starts_with("gpu") { 4 } else { 2 });
+        assert_eq!(
+            m["fallback_count"],
+            if method == "gpu128" { 2000 } else { 0 }
+        );
+    }
+    for scenario in [
+        Scenario::WrongRaw,
+        Scenario::WrongFinal,
+        Scenario::WrongOrder,
+        Scenario::Error,
+    ] {
+        assert!(run(scenario, sweet_spot::SEEDS[0]).is_err());
+    }
+}
+
+#[test]
 fn fixed_controls_cross_bounds_without_mixing_diagnostics() {
     let matrix = controls::plan(false);
     let variance = controls::plan(true);
@@ -337,7 +375,9 @@ impl Engines for Double {
                     .iter()
                     .map(|p| PairResult {
                         id: p.id(),
-                        score: Score::Complete(if self.limit != 10 {
+                        score: Score::Complete(if self.sweet_spot {
+                            128 + p.id() % 2
+                        } else if self.limit != 10 {
                             assert!(!p.query().contains(&b'T'));
                             p.candidate().iter().filter(|&&b| b == b'T').count() as u32
                         } else if self.scenario == Scenario::AllMiss || p.id() % 2 == 1 {

@@ -1,0 +1,479 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="1010" viewBox="0 0 1360 1010" font-family="Helvetica Neue,Arial,sans-serif">
+<rect width="100%" height="100%" fill="white"/>
+<text x="42" y="52" font-size="36" fill="#153148" text-anchor="start" font-weight="700">When did the GPU beat 10 CPU workers?</text>
+<text x="42" y="87" font-size="22" fill="#153148" text-anchor="start" font-weight="400">WaveKernel   /   Two-bit Metal vs. WFA2   /   End-to-end time including CPU recovery</text>
+<rect x="42" y="113" width="24" height="22" fill="#d7e4f5"/>
+<text x="75" y="131" font-size="18" fill="#153148" text-anchor="start" font-weight="400">CPU beat both</text>
+<rect x="249" y="113" width="24" height="22" fill="#00735c"/>
+<text x="282" y="131" font-size="18" fill="#153148" text-anchor="start" font-weight="400">GPU 128</text>
+<rect x="411" y="113" width="24" height="22" fill="#006974"/>
+<text x="444" y="131" font-size="18" fill="#153148" text-anchor="start" font-weight="400">GPU 288</text>
+<rect x="574" y="113" width="24" height="22" fill="#114939"/>
+<text x="607" y="131" font-size="18" fill="#153148" text-anchor="start" font-weight="400">Both GPU limits</text>
+<rect x="805" y="113" width="24" height="22" fill="#fae8bc"/>
+<text x="838" y="131" font-size="18" fill="#153148" text-anchor="start" font-weight="400">Inconclusive</text>
+<rect x="1022" y="113" width="24" height="22" fill="#eff1f4"/>
+<text x="1055" y="131" font-size="18" fill="#153148" text-anchor="start" font-weight="400">Not measured</text>
+<text x="42" y="183" font-size="24" fill="#153148" text-anchor="start" font-weight="700">1,000 pairs</text>
+<text x="654" y="183" font-size="17" fill="#153148" text-anchor="end" font-weight="400">Nominal edit rate</text>
+<text x="42" y="220" font-size="18" fill="#153148" text-anchor="start" font-weight="700">Bases</text>
+<text x="158" y="220" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">0.1%</text>
+<text x="234" y="220" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">0.5%</text>
+<text x="310" y="220" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">1%</text>
+<text x="386" y="220" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">2%</text>
+<text x="462" y="220" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">5%</text>
+<text x="538" y="220" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">10%</text>
+<text x="614" y="220" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">15%</text>
+<text x="109" y="257" font-size="18" fill="#153148" text-anchor="end" font-weight="400">150</text>
+<rect x="122" y="232" width="72" height="37" fill="#d7e4f5"/>
+<text x="158" y="257" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="198" y="232" width="72" height="37" fill="#d7e4f5"/>
+<text x="234" y="257" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="274" y="232" width="72" height="37" fill="#d7e4f5"/>
+<text x="310" y="257" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="350" y="232" width="72" height="37" fill="#d7e4f5"/>
+<text x="386" y="257" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="426" y="232" width="72" height="37" fill="#d7e4f5"/>
+<text x="462" y="257" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="502" y="232" width="72" height="37" fill="#fae8bc"/>
+<text x="538" y="257" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="578" y="232" width="72" height="37" fill="#fae8bc"/>
+<text x="614" y="257" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<text x="109" y="298" font-size="18" fill="#153148" text-anchor="end" font-weight="400">500</text>
+<rect x="122" y="273" width="72" height="37" fill="#d7e4f5"/>
+<text x="158" y="298" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="198" y="273" width="72" height="37" fill="#d7e4f5"/>
+<text x="234" y="298" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="274" y="273" width="72" height="37" fill="#d7e4f5"/>
+<text x="310" y="298" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="350" y="273" width="72" height="37" fill="#d7e4f5"/>
+<text x="386" y="298" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="426" y="273" width="72" height="37" fill="#fae8bc"/>
+<text x="462" y="298" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="502" y="273" width="72" height="37" fill="#00735c"/>
+<text x="538" y="298" font-size="18" fill="white" text-anchor="middle" font-weight="700">128</text>
+<rect x="578" y="273" width="72" height="37" fill="#114939"/>
+<text x="614" y="298" font-size="18" fill="white" text-anchor="middle" font-weight="700">Both</text>
+<text x="109" y="339" font-size="18" fill="#153148" text-anchor="end" font-weight="400">1,000</text>
+<rect x="122" y="314" width="72" height="37" fill="#d7e4f5"/>
+<text x="158" y="339" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="198" y="314" width="72" height="37" fill="#d7e4f5"/>
+<text x="234" y="339" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="274" y="314" width="72" height="37" fill="#d7e4f5"/>
+<text x="310" y="339" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="350" y="314" width="72" height="37" fill="#d7e4f5"/>
+<text x="386" y="339" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="426" y="314" width="72" height="37" fill="#00735c"/>
+<text x="462" y="339" font-size="18" fill="white" text-anchor="middle" font-weight="700">128</text>
+<rect x="502" y="314" width="72" height="37" fill="#006974"/>
+<text x="538" y="339" font-size="18" fill="white" text-anchor="middle" font-weight="700">288</text>
+<rect x="578" y="314" width="72" height="37" fill="#fae8bc"/>
+<text x="614" y="339" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<text x="109" y="380" font-size="18" fill="#153148" text-anchor="end" font-weight="400">2,000</text>
+<rect x="122" y="355" width="72" height="37" fill="#d7e4f5"/>
+<text x="158" y="380" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="198" y="355" width="72" height="37" fill="#d7e4f5"/>
+<text x="234" y="380" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="274" y="355" width="72" height="37" fill="#d7e4f5"/>
+<text x="310" y="380" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="350" y="355" width="72" height="37" fill="#fae8bc"/>
+<text x="386" y="380" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="426" y="355" width="72" height="37" fill="#fae8bc"/>
+<text x="462" y="380" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="502" y="355" width="72" height="37" fill="#fae8bc"/>
+<text x="538" y="380" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="578" y="355" width="72" height="37" fill="#fae8bc"/>
+<text x="614" y="380" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<text x="109" y="421" font-size="18" fill="#153148" text-anchor="end" font-weight="400">5,000</text>
+<rect x="122" y="396" width="72" height="37" fill="#d7e4f5"/>
+<text x="158" y="421" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="198" y="396" width="72" height="37" fill="#d7e4f5"/>
+<text x="234" y="421" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="274" y="396" width="72" height="37" fill="#d7e4f5"/>
+<text x="310" y="421" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="350" y="396" width="72" height="37" fill="#fae8bc"/>
+<text x="386" y="421" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="426" y="396" width="72" height="37" fill="#fae8bc"/>
+<text x="462" y="421" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="502" y="396" width="72" height="37" fill="#eff1f4"/>
+<text x="538" y="421" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="578" y="396" width="72" height="37" fill="#eff1f4"/>
+<text x="614" y="421" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<text x="109" y="462" font-size="18" fill="#153148" text-anchor="end" font-weight="400">10,000</text>
+<rect x="122" y="437" width="72" height="37" fill="#d7e4f5"/>
+<text x="158" y="462" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="198" y="437" width="72" height="37" fill="#d7e4f5"/>
+<text x="234" y="462" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="274" y="437" width="72" height="37" fill="#d7e4f5"/>
+<text x="310" y="462" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="350" y="437" width="72" height="37" fill="#fae8bc"/>
+<text x="386" y="462" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="426" y="437" width="72" height="37" fill="#eff1f4"/>
+<text x="462" y="462" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="502" y="437" width="72" height="37" fill="#eff1f4"/>
+<text x="538" y="462" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="578" y="437" width="72" height="37" fill="#eff1f4"/>
+<text x="614" y="462" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<text x="109" y="503" font-size="18" fill="#153148" text-anchor="end" font-weight="400">25,000</text>
+<rect x="122" y="478" width="72" height="37" fill="#d7e4f5"/>
+<text x="158" y="503" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="198" y="478" width="72" height="37" fill="#d7e4f5"/>
+<text x="234" y="503" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="274" y="478" width="72" height="37" fill="#fae8bc"/>
+<text x="310" y="503" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="350" y="478" width="72" height="37" fill="#eff1f4"/>
+<text x="386" y="503" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="426" y="478" width="72" height="37" fill="#eff1f4"/>
+<text x="462" y="503" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="502" y="478" width="72" height="37" fill="#eff1f4"/>
+<text x="538" y="503" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="578" y="478" width="72" height="37" fill="#eff1f4"/>
+<text x="614" y="503" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<text x="696" y="183" font-size="24" fill="#153148" text-anchor="start" font-weight="700">10,000 pairs</text>
+<text x="1308" y="183" font-size="17" fill="#153148" text-anchor="end" font-weight="400">Nominal edit rate</text>
+<text x="696" y="220" font-size="18" fill="#153148" text-anchor="start" font-weight="700">Bases</text>
+<text x="812" y="220" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">0.1%</text>
+<text x="888" y="220" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">0.5%</text>
+<text x="964" y="220" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">1%</text>
+<text x="1040" y="220" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">2%</text>
+<text x="1116" y="220" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">5%</text>
+<text x="1192" y="220" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">10%</text>
+<text x="1268" y="220" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">15%</text>
+<text x="763" y="257" font-size="18" fill="#153148" text-anchor="end" font-weight="400">150</text>
+<rect x="776" y="232" width="72" height="37" fill="#d7e4f5"/>
+<text x="812" y="257" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="852" y="232" width="72" height="37" fill="#d7e4f5"/>
+<text x="888" y="257" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="928" y="232" width="72" height="37" fill="#d7e4f5"/>
+<text x="964" y="257" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="1004" y="232" width="72" height="37" fill="#d7e4f5"/>
+<text x="1040" y="257" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="1080" y="232" width="72" height="37" fill="#fae8bc"/>
+<text x="1116" y="257" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="1156" y="232" width="72" height="37" fill="#00735c"/>
+<text x="1192" y="257" font-size="18" fill="white" text-anchor="middle" font-weight="700">128</text>
+<rect x="1232" y="232" width="72" height="37" fill="#00735c"/>
+<text x="1268" y="257" font-size="18" fill="white" text-anchor="middle" font-weight="700">128</text>
+<text x="763" y="298" font-size="18" fill="#153148" text-anchor="end" font-weight="400">500</text>
+<rect x="776" y="273" width="72" height="37" fill="#d7e4f5"/>
+<text x="812" y="298" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="852" y="273" width="72" height="37" fill="#d7e4f5"/>
+<text x="888" y="298" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="928" y="273" width="72" height="37" fill="#d7e4f5"/>
+<text x="964" y="298" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="1004" y="273" width="72" height="37" fill="#fae8bc"/>
+<text x="1040" y="298" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="1080" y="273" width="72" height="37" fill="#00735c"/>
+<text x="1116" y="298" font-size="18" fill="white" text-anchor="middle" font-weight="700">128</text>
+<rect x="1156" y="273" width="72" height="37" fill="#fae8bc"/>
+<text x="1192" y="298" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="1232" y="273" width="72" height="37" fill="#00735c"/>
+<text x="1268" y="298" font-size="18" fill="white" text-anchor="middle" font-weight="700">128</text>
+<text x="763" y="339" font-size="18" fill="#153148" text-anchor="end" font-weight="400">1,000</text>
+<rect x="776" y="314" width="72" height="37" fill="#d7e4f5"/>
+<text x="812" y="339" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="852" y="314" width="72" height="37" fill="#d7e4f5"/>
+<text x="888" y="339" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="928" y="314" width="72" height="37" fill="#d7e4f5"/>
+<text x="964" y="339" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="1004" y="314" width="72" height="37" fill="#fae8bc"/>
+<text x="1040" y="339" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="1080" y="314" width="72" height="37" fill="#fae8bc"/>
+<text x="1116" y="339" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="1156" y="314" width="72" height="37" fill="#114939"/>
+<text x="1192" y="339" font-size="18" fill="white" text-anchor="middle" font-weight="700">Both</text>
+<rect x="1232" y="314" width="72" height="37" fill="#006974"/>
+<text x="1268" y="339" font-size="18" fill="white" text-anchor="middle" font-weight="700">288</text>
+<text x="763" y="380" font-size="18" fill="#153148" text-anchor="end" font-weight="400">2,000</text>
+<rect x="776" y="355" width="72" height="37" fill="#d7e4f5"/>
+<text x="812" y="380" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="852" y="355" width="72" height="37" fill="#d7e4f5"/>
+<text x="888" y="380" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="928" y="355" width="72" height="37" fill="#d7e4f5"/>
+<text x="964" y="380" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="1004" y="355" width="72" height="37" fill="#fae8bc"/>
+<text x="1040" y="380" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="1080" y="355" width="72" height="37" fill="#006974"/>
+<text x="1116" y="380" font-size="18" fill="white" text-anchor="middle" font-weight="700">288</text>
+<rect x="1156" y="355" width="72" height="37" fill="#006974"/>
+<text x="1192" y="380" font-size="18" fill="white" text-anchor="middle" font-weight="700">288</text>
+<rect x="1232" y="355" width="72" height="37" fill="#eff1f4"/>
+<text x="1268" y="380" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<text x="763" y="421" font-size="18" fill="#153148" text-anchor="end" font-weight="400">5,000</text>
+<rect x="776" y="396" width="72" height="37" fill="#d7e4f5"/>
+<text x="812" y="421" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="852" y="396" width="72" height="37" fill="#d7e4f5"/>
+<text x="888" y="421" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="928" y="396" width="72" height="37" fill="#fae8bc"/>
+<text x="964" y="421" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="1004" y="396" width="72" height="37" fill="#fae8bc"/>
+<text x="1040" y="421" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="1080" y="396" width="72" height="37" fill="#eff1f4"/>
+<text x="1116" y="421" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="1156" y="396" width="72" height="37" fill="#eff1f4"/>
+<text x="1192" y="421" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="1232" y="396" width="72" height="37" fill="#eff1f4"/>
+<text x="1268" y="421" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<text x="763" y="462" font-size="18" fill="#153148" text-anchor="end" font-weight="400">10,000</text>
+<rect x="776" y="437" width="72" height="37" fill="#d7e4f5"/>
+<text x="812" y="462" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="852" y="437" width="72" height="37" fill="#d7e4f5"/>
+<text x="888" y="462" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="928" y="437" width="72" height="37" fill="#d7e4f5"/>
+<text x="964" y="462" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="1004" y="437" width="72" height="37" fill="#fae8bc"/>
+<text x="1040" y="462" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="1080" y="437" width="72" height="37" fill="#eff1f4"/>
+<text x="1116" y="462" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="1156" y="437" width="72" height="37" fill="#eff1f4"/>
+<text x="1192" y="462" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="1232" y="437" width="72" height="37" fill="#eff1f4"/>
+<text x="1268" y="462" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<text x="763" y="503" font-size="18" fill="#153148" text-anchor="end" font-weight="400">25,000</text>
+<rect x="776" y="478" width="72" height="37" fill="#d7e4f5"/>
+<text x="812" y="503" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="852" y="478" width="72" height="37" fill="#d7e4f5"/>
+<text x="888" y="503" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="928" y="478" width="72" height="37" fill="#eff1f4"/>
+<text x="964" y="503" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="1004" y="478" width="72" height="37" fill="#eff1f4"/>
+<text x="1040" y="503" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="1080" y="478" width="72" height="37" fill="#eff1f4"/>
+<text x="1116" y="503" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="1156" y="478" width="72" height="37" fill="#eff1f4"/>
+<text x="1192" y="503" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="1232" y="478" width="72" height="37" fill="#eff1f4"/>
+<text x="1268" y="503" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<text x="42" y="558" font-size="24" fill="#153148" text-anchor="start" font-weight="700">50,000 pairs</text>
+<text x="654" y="558" font-size="17" fill="#153148" text-anchor="end" font-weight="400">Nominal edit rate</text>
+<text x="42" y="595" font-size="18" fill="#153148" text-anchor="start" font-weight="700">Bases</text>
+<text x="158" y="595" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">0.1%</text>
+<text x="234" y="595" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">0.5%</text>
+<text x="310" y="595" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">1%</text>
+<text x="386" y="595" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">2%</text>
+<text x="462" y="595" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">5%</text>
+<text x="538" y="595" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">10%</text>
+<text x="614" y="595" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">15%</text>
+<text x="109" y="632" font-size="18" fill="#153148" text-anchor="end" font-weight="400">150</text>
+<rect x="122" y="607" width="72" height="37" fill="#d7e4f5"/>
+<text x="158" y="632" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="198" y="607" width="72" height="37" fill="#d7e4f5"/>
+<text x="234" y="632" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="274" y="607" width="72" height="37" fill="#d7e4f5"/>
+<text x="310" y="632" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="350" y="607" width="72" height="37" fill="#d7e4f5"/>
+<text x="386" y="632" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="426" y="607" width="72" height="37" fill="#fae8bc"/>
+<text x="462" y="632" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="502" y="607" width="72" height="37" fill="#fae8bc"/>
+<text x="538" y="632" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="578" y="607" width="72" height="37" fill="#00735c"/>
+<text x="614" y="632" font-size="18" fill="white" text-anchor="middle" font-weight="700">128</text>
+<text x="109" y="673" font-size="18" fill="#153148" text-anchor="end" font-weight="400">500</text>
+<rect x="122" y="648" width="72" height="37" fill="#d7e4f5"/>
+<text x="158" y="673" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="198" y="648" width="72" height="37" fill="#d7e4f5"/>
+<text x="234" y="673" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="274" y="648" width="72" height="37" fill="#d7e4f5"/>
+<text x="310" y="673" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="350" y="648" width="72" height="37" fill="#d7e4f5"/>
+<text x="386" y="673" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="426" y="648" width="72" height="37" fill="#00735c"/>
+<text x="462" y="673" font-size="18" fill="white" text-anchor="middle" font-weight="700">128</text>
+<rect x="502" y="648" width="72" height="37" fill="#114939"/>
+<text x="538" y="673" font-size="18" fill="white" text-anchor="middle" font-weight="700">Both</text>
+<rect x="578" y="648" width="72" height="37" fill="#114939"/>
+<text x="614" y="673" font-size="18" fill="white" text-anchor="middle" font-weight="700">Both</text>
+<text x="109" y="714" font-size="18" fill="#153148" text-anchor="end" font-weight="400">1,000</text>
+<rect x="122" y="689" width="72" height="37" fill="#d7e4f5"/>
+<text x="158" y="714" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="198" y="689" width="72" height="37" fill="#d7e4f5"/>
+<text x="234" y="714" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="274" y="689" width="72" height="37" fill="#d7e4f5"/>
+<text x="310" y="714" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="350" y="689" width="72" height="37" fill="#fae8bc"/>
+<text x="386" y="714" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="426" y="689" width="72" height="37" fill="#114939"/>
+<text x="462" y="714" font-size="18" fill="white" text-anchor="middle" font-weight="700">Both</text>
+<rect x="502" y="689" width="72" height="37" fill="#114939"/>
+<text x="538" y="714" font-size="18" fill="white" text-anchor="middle" font-weight="700">Both</text>
+<rect x="578" y="689" width="72" height="37" fill="#eff1f4"/>
+<text x="614" y="714" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<text x="109" y="755" font-size="18" fill="#153148" text-anchor="end" font-weight="400">2,000</text>
+<rect x="122" y="730" width="72" height="37" fill="#d7e4f5"/>
+<text x="158" y="755" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="198" y="730" width="72" height="37" fill="#d7e4f5"/>
+<text x="234" y="755" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="274" y="730" width="72" height="37" fill="#d7e4f5"/>
+<text x="310" y="755" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="350" y="730" width="72" height="37" fill="#00735c"/>
+<text x="386" y="755" font-size="18" fill="white" text-anchor="middle" font-weight="700">128</text>
+<rect x="426" y="730" width="72" height="37" fill="#006974"/>
+<text x="462" y="755" font-size="18" fill="white" text-anchor="middle" font-weight="700">288</text>
+<rect x="502" y="730" width="72" height="37" fill="#eff1f4"/>
+<text x="538" y="755" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="578" y="730" width="72" height="37" fill="#eff1f4"/>
+<text x="614" y="755" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<text x="109" y="796" font-size="18" fill="#153148" text-anchor="end" font-weight="400">5,000</text>
+<rect x="122" y="771" width="72" height="37" fill="#d7e4f5"/>
+<text x="158" y="796" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="198" y="771" width="72" height="37" fill="#d7e4f5"/>
+<text x="234" y="796" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="274" y="771" width="72" height="37" fill="#fae8bc"/>
+<text x="310" y="796" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="350" y="771" width="72" height="37" fill="#fae8bc"/>
+<text x="386" y="796" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="426" y="771" width="72" height="37" fill="#eff1f4"/>
+<text x="462" y="796" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="502" y="771" width="72" height="37" fill="#eff1f4"/>
+<text x="538" y="796" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="578" y="771" width="72" height="37" fill="#eff1f4"/>
+<text x="614" y="796" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<text x="109" y="837" font-size="18" fill="#153148" text-anchor="end" font-weight="400">10,000</text>
+<rect x="122" y="812" width="72" height="37" fill="#d7e4f5"/>
+<text x="158" y="837" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="198" y="812" width="72" height="37" fill="#d7e4f5"/>
+<text x="234" y="837" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="274" y="812" width="72" height="37" fill="#d7e4f5"/>
+<text x="310" y="837" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="350" y="812" width="72" height="37" fill="#eff1f4"/>
+<text x="386" y="837" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="426" y="812" width="72" height="37" fill="#eff1f4"/>
+<text x="462" y="837" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="502" y="812" width="72" height="37" fill="#eff1f4"/>
+<text x="538" y="837" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="578" y="812" width="72" height="37" fill="#eff1f4"/>
+<text x="614" y="837" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<text x="109" y="878" font-size="18" fill="#153148" text-anchor="end" font-weight="400">25,000</text>
+<rect x="122" y="853" width="72" height="37" fill="#eff1f4"/>
+<text x="158" y="878" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="198" y="853" width="72" height="37" fill="#eff1f4"/>
+<text x="234" y="878" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="274" y="853" width="72" height="37" fill="#eff1f4"/>
+<text x="310" y="878" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="350" y="853" width="72" height="37" fill="#eff1f4"/>
+<text x="386" y="878" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="426" y="853" width="72" height="37" fill="#eff1f4"/>
+<text x="462" y="878" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="502" y="853" width="72" height="37" fill="#eff1f4"/>
+<text x="538" y="878" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="578" y="853" width="72" height="37" fill="#eff1f4"/>
+<text x="614" y="878" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<text x="696" y="558" font-size="24" fill="#153148" text-anchor="start" font-weight="700">100,000 pairs</text>
+<text x="1308" y="558" font-size="17" fill="#153148" text-anchor="end" font-weight="400">Nominal edit rate</text>
+<text x="696" y="595" font-size="18" fill="#153148" text-anchor="start" font-weight="700">Bases</text>
+<text x="812" y="595" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">0.1%</text>
+<text x="888" y="595" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">0.5%</text>
+<text x="964" y="595" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">1%</text>
+<text x="1040" y="595" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">2%</text>
+<text x="1116" y="595" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">5%</text>
+<text x="1192" y="595" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">10%</text>
+<text x="1268" y="595" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">15%</text>
+<text x="763" y="632" font-size="18" fill="#153148" text-anchor="end" font-weight="400">150</text>
+<rect x="776" y="607" width="72" height="37" fill="#d7e4f5"/>
+<text x="812" y="632" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="852" y="607" width="72" height="37" fill="#d7e4f5"/>
+<text x="888" y="632" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="928" y="607" width="72" height="37" fill="#d7e4f5"/>
+<text x="964" y="632" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="1004" y="607" width="72" height="37" fill="#d7e4f5"/>
+<text x="1040" y="632" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="1080" y="607" width="72" height="37" fill="#d7e4f5"/>
+<text x="1116" y="632" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="1156" y="607" width="72" height="37" fill="#fae8bc"/>
+<text x="1192" y="632" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="1232" y="607" width="72" height="37" fill="#00735c"/>
+<text x="1268" y="632" font-size="18" fill="white" text-anchor="middle" font-weight="700">128</text>
+<text x="763" y="673" font-size="18" fill="#153148" text-anchor="end" font-weight="400">500</text>
+<rect x="776" y="648" width="72" height="37" fill="#d7e4f5"/>
+<text x="812" y="673" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="852" y="648" width="72" height="37" fill="#d7e4f5"/>
+<text x="888" y="673" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="928" y="648" width="72" height="37" fill="#d7e4f5"/>
+<text x="964" y="673" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="1004" y="648" width="72" height="37" fill="#d7e4f5"/>
+<text x="1040" y="673" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="1080" y="648" width="72" height="37" fill="#00735c"/>
+<text x="1116" y="673" font-size="18" fill="white" text-anchor="middle" font-weight="700">128</text>
+<rect x="1156" y="648" width="72" height="37" fill="#114939"/>
+<text x="1192" y="673" font-size="18" fill="white" text-anchor="middle" font-weight="700">Both</text>
+<rect x="1232" y="648" width="72" height="37" fill="#114939"/>
+<text x="1268" y="673" font-size="18" fill="white" text-anchor="middle" font-weight="700">Both</text>
+<text x="763" y="714" font-size="18" fill="#153148" text-anchor="end" font-weight="400">1,000</text>
+<rect x="776" y="689" width="72" height="37" fill="#d7e4f5"/>
+<text x="812" y="714" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="852" y="689" width="72" height="37" fill="#d7e4f5"/>
+<text x="888" y="714" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="928" y="689" width="72" height="37" fill="#d7e4f5"/>
+<text x="964" y="714" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="1004" y="689" width="72" height="37" fill="#fae8bc"/>
+<text x="1040" y="714" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="1080" y="689" width="72" height="37" fill="#114939"/>
+<text x="1116" y="714" font-size="18" fill="white" text-anchor="middle" font-weight="700">Both</text>
+<rect x="1156" y="689" width="72" height="37" fill="#114939"/>
+<text x="1192" y="714" font-size="18" fill="white" text-anchor="middle" font-weight="700">Both</text>
+<rect x="1232" y="689" width="72" height="37" fill="#eff1f4"/>
+<text x="1268" y="714" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<text x="763" y="755" font-size="18" fill="#153148" text-anchor="end" font-weight="400">2,000</text>
+<rect x="776" y="730" width="72" height="37" fill="#d7e4f5"/>
+<text x="812" y="755" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="852" y="730" width="72" height="37" fill="#d7e4f5"/>
+<text x="888" y="755" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="928" y="730" width="72" height="37" fill="#d7e4f5"/>
+<text x="964" y="755" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="1004" y="730" width="72" height="37" fill="#00735c"/>
+<text x="1040" y="755" font-size="18" fill="white" text-anchor="middle" font-weight="700">128</text>
+<rect x="1080" y="730" width="72" height="37" fill="#006974"/>
+<text x="1116" y="755" font-size="18" fill="white" text-anchor="middle" font-weight="700">288</text>
+<rect x="1156" y="730" width="72" height="37" fill="#eff1f4"/>
+<text x="1192" y="755" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="1232" y="730" width="72" height="37" fill="#eff1f4"/>
+<text x="1268" y="755" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<text x="763" y="796" font-size="18" fill="#153148" text-anchor="end" font-weight="400">5,000</text>
+<rect x="776" y="771" width="72" height="37" fill="#d7e4f5"/>
+<text x="812" y="796" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="852" y="771" width="72" height="37" fill="#d7e4f5"/>
+<text x="888" y="796" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">CPU</text>
+<rect x="928" y="771" width="72" height="37" fill="#fae8bc"/>
+<text x="964" y="796" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="1004" y="771" width="72" height="37" fill="#fae8bc"/>
+<text x="1040" y="796" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">?</text>
+<rect x="1080" y="771" width="72" height="37" fill="#eff1f4"/>
+<text x="1116" y="796" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="1156" y="771" width="72" height="37" fill="#eff1f4"/>
+<text x="1192" y="796" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="1232" y="771" width="72" height="37" fill="#eff1f4"/>
+<text x="1268" y="796" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<text x="763" y="837" font-size="18" fill="#153148" text-anchor="end" font-weight="400">10,000</text>
+<rect x="776" y="812" width="72" height="37" fill="#eff1f4"/>
+<text x="812" y="837" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="852" y="812" width="72" height="37" fill="#eff1f4"/>
+<text x="888" y="837" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="928" y="812" width="72" height="37" fill="#eff1f4"/>
+<text x="964" y="837" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="1004" y="812" width="72" height="37" fill="#eff1f4"/>
+<text x="1040" y="837" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="1080" y="812" width="72" height="37" fill="#eff1f4"/>
+<text x="1116" y="837" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="1156" y="812" width="72" height="37" fill="#eff1f4"/>
+<text x="1192" y="837" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="1232" y="812" width="72" height="37" fill="#eff1f4"/>
+<text x="1268" y="837" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<text x="763" y="878" font-size="18" fill="#153148" text-anchor="end" font-weight="400">25,000</text>
+<rect x="776" y="853" width="72" height="37" fill="#eff1f4"/>
+<text x="812" y="878" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="852" y="853" width="72" height="37" fill="#eff1f4"/>
+<text x="888" y="878" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="928" y="853" width="72" height="37" fill="#eff1f4"/>
+<text x="964" y="878" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="1004" y="853" width="72" height="37" fill="#eff1f4"/>
+<text x="1040" y="878" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="1080" y="853" width="72" height="37" fill="#eff1f4"/>
+<text x="1116" y="878" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="1156" y="853" width="72" height="37" fill="#eff1f4"/>
+<text x="1192" y="878" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<rect x="1232" y="853" width="72" height="37" fill="#eff1f4"/>
+<text x="1268" y="878" font-size="18" fill="#153148" text-anchor="middle" font-weight="700">–</text>
+<text x="42" y="935" font-size="19" fill="#153148" text-anchor="start" font-weight="400">128 and 288 are GPU score limits. A win needs a time ratio above 1.05 in at least 8 of 10 trials in each of two rounds.</text>
+<text x="42" y="971" font-size="18" fill="#153148" text-anchor="start" font-weight="400">Source: WaveKernel Experiment 1   /   Apple M5   /   2026-12-17 UTC   /   Synthetic DNA, independent seeds per round</text>
+</svg>
