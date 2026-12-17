@@ -1,0 +1,150 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="904" viewBox="0 0 1360 904" font-family="Helvetica Neue,Arial,sans-serif" role="img" aria-labelledby="title desc">
+<title id="title">When did the GPU beat 10 CPU workers?</title>
+<desc id="desc">Paired speedups and CPU fallback by insertion size, GPU score limit and independent round. Tabular results are in timings.tsv.</desc>
+<rect x="0" y="0" width="1360" height="904" fill="white"/>
+<text x="42" y="53" fill="#153148" font-size="37" font-weight="700" text-anchor="start">When did the GPU beat 10 CPU workers?</text>
+<text x="42" y="91" fill="#486277" font-size="22" font-weight="400" text-anchor="start">WaveKernel   /   Experiment 2   /   50,000 pairs per batch   /   2,000 bp backgrounds with 1% substitutions</text>
+<rect x="42" y="119" width="26" height="22" fill="#00735c"/>
+<text x="79" y="137" fill="#153148" font-size="19" font-weight="400" text-anchor="start">GPU faster</text>
+<rect x="271" y="119" width="26" height="22" fill="#d7e4f5"/>
+<text x="308" y="137" fill="#153148" font-size="19" font-weight="400" text-anchor="start">CPU faster</text>
+<rect x="504" y="119" width="26" height="22" fill="#fae8bc"/>
+<text x="541" y="137" fill="#153148" font-size="19" font-weight="400" text-anchor="start">No consistent win</text>
+<rect x="800" y="119" width="26" height="22" fill="#e8ecef"/>
+<text x="837" y="137" fill="#153148" font-size="19" font-weight="400" text-anchor="start">CPU rescored every pair</text>
+<text x="42" y="194" fill="#153148" font-size="21" font-weight="700" text-anchor="start">Insertion (bp)</text>
+<text x="301" y="194" fill="#153148" font-size="23" font-weight="700" text-anchor="middle">0</text>
+<text x="457" y="194" fill="#153148" font-size="23" font-weight="700" text-anchor="middle">10</text>
+<text x="613" y="194" fill="#153148" font-size="23" font-weight="700" text-anchor="middle">50</text>
+<text x="769" y="194" fill="#153148" font-size="23" font-weight="700" text-anchor="middle">100</text>
+<text x="925" y="194" fill="#153148" font-size="23" font-weight="700" text-anchor="middle">200</text>
+<text x="1081" y="194" fill="#153148" font-size="23" font-weight="700" text-anchor="middle">300</text>
+<text x="1237" y="194" fill="#153148" font-size="23" font-weight="700" text-anchor="middle">500</text>
+<text x="42" y="247" fill="#153148" font-size="23" font-weight="700" text-anchor="start">GPU limit 128</text>
+<text x="42" y="298" fill="#486277" font-size="19" font-weight="400" text-anchor="start">Speedup · R1</text>
+<text x="42" y="339" fill="#486277" font-size="19" font-weight="400" text-anchor="start">Speedup · R2</text>
+<text x="42" y="380" fill="#486277" font-size="19" font-weight="400" text-anchor="start">Fallback · R1</text>
+<text x="42" y="421" fill="#486277" font-size="19" font-weight="400" text-anchor="start">Fallback · R2</text>
+<rect x="226" y="213" width="150" height="52" fill="#d7e4f5"/>
+<text x="301" y="247" fill="#153148" font-size="21" font-weight="700" text-anchor="middle">CPU</text>
+<rect x="226" y="269" width="150" height="40" fill="#f2f6f9"/>
+<text x="301" y="298" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">0.63×</text>
+<text x="301" y="380" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">0%</text>
+<rect x="226" y="310" width="150" height="40" fill="#f2f6f9"/>
+<text x="301" y="339" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">0.66×</text>
+<text x="301" y="421" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">0%</text>
+<rect x="382" y="213" width="150" height="52" fill="#d7e4f5"/>
+<text x="457" y="247" fill="#153148" font-size="21" font-weight="700" text-anchor="middle">CPU</text>
+<rect x="382" y="269" width="150" height="40" fill="#f2f6f9"/>
+<text x="457" y="298" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">0.87×</text>
+<text x="457" y="380" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">0%</text>
+<rect x="382" y="310" width="150" height="40" fill="#f2f6f9"/>
+<text x="457" y="339" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">0.89×</text>
+<text x="457" y="421" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">0%</text>
+<rect x="538" y="213" width="150" height="52" fill="#00735c"/>
+<text x="613" y="247" fill="white" font-size="21" font-weight="700" text-anchor="middle">GPU</text>
+<rect x="538" y="269" width="150" height="40" fill="#f2f6f9"/>
+<text x="613" y="298" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">1.39×</text>
+<text x="613" y="380" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">0%</text>
+<rect x="538" y="310" width="150" height="40" fill="#f2f6f9"/>
+<text x="613" y="339" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">1.53×</text>
+<text x="613" y="421" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">0%</text>
+<rect x="694" y="213" width="150" height="52" fill="#00735c"/>
+<text x="769" y="247" fill="white" font-size="21" font-weight="700" text-anchor="middle">GPU</text>
+<rect x="694" y="269" width="150" height="40" fill="#f2f6f9"/>
+<text x="769" y="298" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">1.42×</text>
+<text x="769" y="380" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">4.91%</text>
+<rect x="694" y="310" width="150" height="40" fill="#f2f6f9"/>
+<text x="769" y="339" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">1.63×</text>
+<text x="769" y="421" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">5.23%</text>
+<rect x="850" y="213" width="150" height="52" fill="#e8ecef"/>
+<text x="925" y="247" fill="#153148" font-size="21" font-weight="700" text-anchor="middle">All fallback</text>
+<rect x="850" y="269" width="150" height="40" fill="#f2f6f9"/>
+<text x="925" y="298" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">0.51×</text>
+<text x="925" y="380" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">100%</text>
+<rect x="850" y="310" width="150" height="40" fill="#f2f6f9"/>
+<text x="925" y="339" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">0.52×</text>
+<text x="925" y="421" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">100%</text>
+<rect x="1006" y="213" width="150" height="52" fill="#e8ecef"/>
+<text x="1081" y="247" fill="#153148" font-size="21" font-weight="700" text-anchor="middle">All fallback</text>
+<rect x="1006" y="269" width="150" height="40" fill="#f2f6f9"/>
+<text x="1081" y="298" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">0.53×</text>
+<text x="1081" y="380" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">100%</text>
+<rect x="1006" y="310" width="150" height="40" fill="#f2f6f9"/>
+<text x="1081" y="339" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">0.59×</text>
+<text x="1081" y="421" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">100%</text>
+<rect x="1162" y="213" width="150" height="52" fill="#e8ecef"/>
+<text x="1237" y="247" fill="#153148" font-size="21" font-weight="700" text-anchor="middle">All fallback</text>
+<rect x="1162" y="269" width="150" height="40" fill="#f2f6f9"/>
+<text x="1237" y="298" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">0.55×</text>
+<text x="1237" y="380" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">100%</text>
+<rect x="1162" y="310" width="150" height="40" fill="#f2f6f9"/>
+<text x="1237" y="339" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">0.56×</text>
+<text x="1237" y="421" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">100%</text>
+<text x="42" y="503" fill="#153148" font-size="23" font-weight="700" text-anchor="start">GPU limit 288</text>
+<text x="42" y="554" fill="#486277" font-size="19" font-weight="400" text-anchor="start">Speedup · R1</text>
+<text x="42" y="595" fill="#486277" font-size="19" font-weight="400" text-anchor="start">Speedup · R2</text>
+<text x="42" y="636" fill="#486277" font-size="19" font-weight="400" text-anchor="start">Fallback · R1</text>
+<text x="42" y="677" fill="#486277" font-size="19" font-weight="400" text-anchor="start">Fallback · R2</text>
+<rect x="226" y="469" width="150" height="52" fill="#d7e4f5"/>
+<text x="301" y="503" fill="#153148" font-size="21" font-weight="700" text-anchor="middle">CPU</text>
+<rect x="226" y="525" width="150" height="40" fill="#f2f6f9"/>
+<text x="301" y="554" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">0.38×</text>
+<text x="301" y="636" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">0%</text>
+<rect x="226" y="566" width="150" height="40" fill="#f2f6f9"/>
+<text x="301" y="595" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">0.41×</text>
+<text x="301" y="677" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">0%</text>
+<rect x="382" y="469" width="150" height="52" fill="#d7e4f5"/>
+<text x="457" y="503" fill="#153148" font-size="21" font-weight="700" text-anchor="middle">CPU</text>
+<rect x="382" y="525" width="150" height="40" fill="#f2f6f9"/>
+<text x="457" y="554" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">0.53×</text>
+<text x="457" y="636" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">0%</text>
+<rect x="382" y="566" width="150" height="40" fill="#f2f6f9"/>
+<text x="457" y="595" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">0.56×</text>
+<text x="457" y="677" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">0%</text>
+<rect x="538" y="469" width="150" height="52" fill="#fae8bc"/>
+<text x="613" y="503" fill="#153148" font-size="21" font-weight="700" text-anchor="middle">Unclear</text>
+<rect x="538" y="525" width="150" height="40" fill="#f2f6f9"/>
+<text x="613" y="554" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">0.94×</text>
+<text x="613" y="636" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">0%</text>
+<rect x="538" y="566" width="150" height="40" fill="#f2f6f9"/>
+<text x="613" y="595" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">1.02×</text>
+<text x="613" y="677" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">0%</text>
+<rect x="694" y="469" width="150" height="52" fill="#00735c"/>
+<text x="769" y="503" fill="white" font-size="21" font-weight="700" text-anchor="middle">GPU</text>
+<rect x="694" y="525" width="150" height="40" fill="#f2f6f9"/>
+<text x="769" y="554" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">1.18×</text>
+<text x="769" y="636" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">0%</text>
+<rect x="694" y="566" width="150" height="40" fill="#f2f6f9"/>
+<text x="769" y="595" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">1.50×</text>
+<text x="769" y="677" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">0%</text>
+<rect x="850" y="469" width="150" height="52" fill="#00735c"/>
+<text x="925" y="503" fill="white" font-size="21" font-weight="700" text-anchor="middle">GPU</text>
+<rect x="850" y="525" width="150" height="40" fill="#f2f6f9"/>
+<text x="925" y="554" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">1.38×</text>
+<text x="925" y="636" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">0%</text>
+<rect x="850" y="566" width="150" height="40" fill="#f2f6f9"/>
+<text x="925" y="595" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">1.73×</text>
+<text x="925" y="677" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">0%</text>
+<rect x="1006" y="469" width="150" height="52" fill="#e8ecef"/>
+<text x="1081" y="503" fill="#153148" font-size="21" font-weight="700" text-anchor="middle">All fallback</text>
+<rect x="1006" y="525" width="150" height="40" fill="#f2f6f9"/>
+<text x="1081" y="554" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">0.44×</text>
+<text x="1081" y="636" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">100%</text>
+<rect x="1006" y="566" width="150" height="40" fill="#f2f6f9"/>
+<text x="1081" y="595" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">0.50×</text>
+<text x="1081" y="677" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">100%</text>
+<rect x="1162" y="469" width="150" height="52" fill="#e8ecef"/>
+<text x="1237" y="503" fill="#153148" font-size="21" font-weight="700" text-anchor="middle">All fallback</text>
+<rect x="1162" y="525" width="150" height="40" fill="#f2f6f9"/>
+<text x="1237" y="554" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">0.51×</text>
+<text x="1237" y="636" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">100%</text>
+<rect x="1162" y="566" width="150" height="40" fill="#f2f6f9"/>
+<text x="1237" y="595" fill="#153148" font-size="22" font-weight="700" text-anchor="middle">0.52×</text>
+<text x="1237" y="677" fill="#486277" font-size="19" font-weight="400" text-anchor="middle">100%</text>
+<rect x="42" y="723" width="1270" height="2" fill="#d7e4ec"/>
+<text x="42" y="760" fill="#153148" font-size="20" font-weight="400" text-anchor="start">Above 1× favors the GPU. Speedup is the median paired CPU time divided by GPU time, including CPU fallback.</text>
+<text x="42" y="795" fill="#153148" font-size="19" font-weight="400" text-anchor="start">R1 and R2 use fresh sequences. A win requires a time ratio above 1.05 in at least 8 of 10 trials in each round.</text>
+<text x="42" y="829" fill="#153148" font-size="19" font-weight="400" text-anchor="start">Fallback is the share of pairs rescored by four CPU workers. A fully recovered batch cannot establish a GPU win.</text>
+<text x="42" y="873" fill="#486277" font-size="18" font-weight="400" text-anchor="start">Source: WaveKernel Experiment 2   /   Apple M5   /   2026-12-17 UTC   /   Two-bit Metal vs. WFA2   /   128 and 288 are score limits.</text>
+</svg>

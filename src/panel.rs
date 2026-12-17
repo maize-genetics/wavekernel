@@ -39,6 +39,35 @@ impl Panel {
         )
     }
 
+    /// B73 EDTA intervals, not the wider AnchorWave insertion footprints.
+    /// The frozen challenge table uses zero-based, half-open coordinates.
+    pub(crate) fn development_te_segments() -> Result<Vec<Vec<u8>>, String> {
+        let panel = Self::challenges()?;
+        let mut segments = Vec::new();
+        for line in panel.text.lines().skip(1) {
+            let fields: Vec<_> = line.split('\t').collect();
+            if fields[0] != "TE_presence_absence"
+                || fields[3] != "query"
+                || fields[5] != "development"
+            {
+                continue;
+            }
+            let start: usize = fields[12].parse().map_err(|_| "invalid B73 start")?;
+            let offset = |s: &str| s.parse::<usize>().ok().and_then(|n| n.checked_sub(start));
+            let segment = fields[1]
+                .split_once(':')
+                .and_then(|(_, span)| span.split_once('-'))
+                .and_then(|(a, b)| fields[14].as_bytes().get(offset(a)?..offset(b)?))
+                .filter(|s| !s.is_empty())
+                .ok_or("invalid B73 transposon interval")?;
+            segments.push(segment.to_vec());
+        }
+        if segments.len() != 6 {
+            return Err("incomplete development transposon panel".into());
+        }
+        Ok(segments)
+    }
+
     fn load(name: &str, expected: &str, challenge: bool) -> Result<Self, String> {
         let text = fs::read_to_string(format!("testdata/golden/maize/{name}"))
             .map_err(|e| format!("{name} unavailable: {e}"))?;

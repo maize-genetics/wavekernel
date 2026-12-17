@@ -92,11 +92,29 @@ pub fn measure(
     engines: &mut impl ControlEngines,
     control: Control,
     methods: &[Method],
-    mut profiled: impl FnMut(&Batch<'_>, &mut profile::Phases) -> Result<Output, String>,
+    profiled: impl FnMut(&Batch<'_>, &mut profile::Phases) -> Result<Output, String>,
 ) -> Result<Vec<Value>, String> {
     let inputs = control.cell.inputs(control.seed)?;
+    measure_inputs(
+        engines,
+        control,
+        control.cell.pairs,
+        inputs,
+        methods,
+        profiled,
+    )
+}
+
+pub(super) fn measure_inputs(
+    engines: &mut impl ControlEngines,
+    control: impl Serialize,
+    pairs: usize,
+    inputs: super::workload::Inputs,
+    methods: &[Method],
+    mut profiled: impl FnMut(&Batch<'_>, &mut profile::Phases) -> Result<Output, String>,
+) -> Result<Vec<Value>, String> {
     let (batch, checksum) = inputs.prepare()?;
-    let (truth, costs) = oracle(engines, &batch, control.cell.pairs)?;
+    let (truth, costs) = oracle(engines, &batch, pairs)?;
     let mut records = vec![json!({
         "type":"workload", "control":control, "checksum":checksum,
         "mock":engines.is_mock(), "optimal_costs":costs

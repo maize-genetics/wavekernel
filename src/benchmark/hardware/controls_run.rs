@@ -47,8 +47,14 @@ pub(super) fn session(header: &mut Value, attest_rest: bool) -> Result<(), Strin
 pub(super) fn execute(
     engines: &mut Hardware,
     header: &mut Value,
-    variance: bool,
+    mode: Mode,
 ) -> Result<bool, String> {
+    let variance = mode == Mode::MetalVariance;
+    let requested = if matches!(mode, Mode::Structural { .. }) {
+        structural::METHODS.to_vec()
+    } else {
+        controls::methods(variance)
+    };
     let gpu = engines.metal.gpu();
     let (adapter, device) = gpu.limits();
     header["adapter_limits"] = limits(adapter);
@@ -58,7 +64,7 @@ pub(super) fn execute(
     let mut methods = Vec::new();
     let mut skipped = Vec::new();
     let mut profiled = None;
-    for method in controls::methods(variance) {
+    for method in requested {
         let (encoding, bound) = match method {
             Method::Pool => {
                 methods.push(method);
@@ -109,6 +115,25 @@ pub(super) fn execute(
     }
     header["methods"] = json!(methods);
     header["skipped"] = json!(skipped);
+    if let Mode::Structural { round, large } = mode {
+        if methods != structural::METHODS {
+            return Err("structural benchmark requires both Metal limits".into());
+        }
+        let mut plan = structural::plan(large);
+        if round == 2 {
+            plan.reverse();
+        }
+        header["plan"] = json!(plan);
+        println!("{header}");
+        println!("{}", telemetry("ordinary", "before"));
+        for work in plan {
+            for record in structural::measure(engines, work, structural::SEEDS[round - 1])? {
+                println!("{record}");
+            }
+        }
+        println!("{}", telemetry("ordinary", "after"));
+        return Ok(true);
+    }
     println!("{header}");
     let conditions: &[&str] = if variance {
         &["initial", "sustained"]

@@ -35,6 +35,10 @@ fn invalid_arguments_report_usage_on_stderr() {
         &["--unknown"][..],
         &["--version", "extra"],
         &["demo", "--holdout"],
+        &["bench", "--structural"],
+        &["bench", "--structural-50k", "3"],
+        &["bench", "--structural", "1", "--workers", "4"],
+        &["bench", "--structural", "2", "--maize"],
     ] {
         let output = run(args);
         assert_eq!(output.status.code(), Some(2));
