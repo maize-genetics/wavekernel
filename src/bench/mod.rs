@@ -6,6 +6,7 @@ pub mod crossover;
 pub mod development;
 pub mod extension;
 pub mod groups;
+pub mod preprocess;
 pub mod profile;
 pub mod selection;
 pub mod stream;

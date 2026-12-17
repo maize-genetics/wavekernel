@@ -73,16 +73,20 @@ fn synthetic(length: usize, rate: u8, row: usize) -> Sequences {
     generate(length, state, 1000, u64::from(rate))
 }
 
-// Ten event buckets (8 substitutions, 1 insertion, 1 deletion). Keep
-// WK07's draw modulus intact; WK15 uses 100,000 for integer basis points.
-pub(super) fn generate(length: usize, mut state: u64, modulus: u64, rate: u64) -> Sequences {
-    let mut next = || {
+pub(super) fn splitmix64(mut state: u64) -> impl FnMut() -> u64 {
+    move || {
         state = state.wrapping_add(0x9e3779b97f4a7c15);
         let mut z = state;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
         z ^ (z >> 31)
-    };
+    }
+}
+
+// Ten event buckets (8 substitutions, 1 insertion, 1 deletion). Keep
+// WK07's draw modulus intact; WK15 uses 100,000 for integer basis points.
+pub(super) fn generate(length: usize, state: u64, modulus: u64, rate: u64) -> Sequences {
+    let mut next = splitmix64(state);
     let mut query = Vec::with_capacity(length);
     let mut candidate = Vec::with_capacity(length);
     for _ in 0..length {

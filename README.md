@@ -84,6 +84,9 @@ experiment does not change all-score behavior.
 
 ## Benchmarks
 
+See [Experiment 3](docs/poc/experiment-3/README.md) for the four-way
+structural preprocessing benchmark (`--preprocess` and `--preprocess-50k`).
+
 Check the [WK07 report format and comparison rule](docs/handoffs/WK07.md)
 headlessly. After parity passes, run a smoke check on Apple silicon:
 
