@@ -31,9 +31,9 @@ CONFIG = dict(worker=ARGS, seed=SEED, panels=PANELS,
 VECTORS = "0782cc4c7e07dc0a293ec0859b275de24d765dbddc3f4f7b2251b4a9a9838f91"
 
 
-def repeated(i):
-    ref = paths.background(4000)
-    rng = paths.words(SEED + 100 + i)
+def repeated(i, seed=SEED):
+    ref = paths.background(seed - paths.SEED)
+    rng = paths.words(seed + 100 + i)
     cut = 10000 + next(rng) % 30000
     q = bytearray(ref)
     if i % 4 == 3:
@@ -88,11 +88,12 @@ def payload(name):
 
 
 def compact(raw):
-    h, *rows = [json.loads(line[3:]) for line in raw.read_bytes().splitlines()
-                if line.startswith(b"P4 ")]
+    rows = [json.loads(line[3:]) for line in raw.read_bytes().splitlines()
+            if line.startswith(b"P4 ")]
     for row in rows:
-        row["results_sha256"] = sha(encode(row.pop("results")))
-    return [h, *rows]
+        if "trial" in row:
+            row["results_sha256"] = sha(encode(row.pop("results")))
+    return rows
 
 
 def header(meta, schema):
@@ -103,14 +104,12 @@ def eligible(pair):
     return 2000 <= abs(len(pair[1])-len(pair[2])) <= 10000
 
 
-@lru_cache(maxsize=None)
-def residual(name, i):
-    _, q, c = pairs(name)[i]
+@lru_cache(maxsize=128)
+def residual(q, c):
     return p3.trim(*sorted((q, c), key=len, reverse=True))
 
 
-def trace(name, arm, i, cost, evidence, backend):
-    pair = pairs(name)[i]
+def trace(pair, arm, i, cost, evidence, backend):
     _, q, c = pair
     screened = arm not in ARMS[:3] and eligible(pair)
     decision = evidence["decision"]
@@ -141,18 +140,22 @@ def trace(name, arm, i, cost, evidence, backend):
                   "unrecognized screen status")
     method = ("reduce" if arm == "reduction" else
               "wfa2" if arm == "plain" or decision == "skip" else "cap640")
-    trimmed = residual(name, i) if method == "reduce" else None
+    trimmed = residual(q, c) if method == "reduce" else None
     return build + scan + p3.trace_check(method, pair, cost, backend, residual_pair=trimmed)
 
 
 def audit(meta, name, run):
     p3.budget(run)
-    h, *rows = run["rows"]
-    inputs = pairs(name)
     arms = ARMS + (REUSE if name == "reuse" else [])
-    check(h["mode"] == name and h["unit"] == "ns" and h["workers"] == 1 and h["arms"] == arms
+    total = audit_panel(meta, name, run["rows"], pairs(name), arms, name, sha(payload(name)))
+    check(total <= run["wall_ns"], "impossible process time")
+
+
+def audit_panel(meta, name, records, inputs, arms, mode, digest):
+    h, *rows = records
+    check(h["mode"] == mode and h["unit"] == "ns" and h["workers"] == 1 and h["arms"] == arms
           and h["wfa2"] == "2.3.5" and h["rustc"] == meta["rustc"] and positive(h["setup"])
-          and h["input_sha256"] == sha(payload(name)), "wrong configuration or input")
+          and h["input_sha256"] == digest, "wrong configuration or input")
     check(len(h["oracle"]) == len(inputs), "missing oracle")
     for (ident, q, c), (got, cost) in zip(inputs, h["oracle"]):
         d = abs(len(q)-len(c))
@@ -174,10 +177,10 @@ def audit(meta, name, run):
               and all(a < b for a, b in zip(times, times[1:])), "trial order, results or time")
         total += times[-1]
         check(len(row["traces"]) == (len(inputs) if trial == 12 else 0), "missing trace")
-        stages = sum(trace(name, arm, i, h["oracle"][i][1], e, b)
+        stages = sum(trace(inputs[i], arm, i, h["oracle"][i][1], e, b)
                      for i, (e, b) in enumerate(row["traces"]))
         check(stages <= times[-1], "invalid stage time")
-    check(total <= run["wall_ns"], "impossible process time")
+    return total
 
 
 def vectors(runs):
@@ -218,9 +221,9 @@ def replay(path, save=None):
     return runs
 
 
-def counts(name, costs, traces):
+def counts(inputs, costs, traces):
     outcomes = Counter()
-    for pair, (_, cost), (e, b) in zip(pairs(name), costs, traces):
+    for pair, (_, cost), (e, b) in zip(inputs, costs, traces):
         outcomes[b["route"]] += 1
         decision = e["decision"]
         if not decision:
@@ -244,7 +247,7 @@ def report(runs):
         print(name, "setup ns", h["setup"], "peak MiB", run["peak_bytes"]/2**20)
         diag = {r["arm"]: r["traces"] for r in rows if r["trial"] == 12}
         for arm, traces in diag.items():
-            print(arm, counts(name, h["oracle"], traces), "build/scan ms",
+            print(arm, counts(pairs(name), h["oracle"], traces), "build/scan ms",
                   *(round(sum(e[k] for e, b in traces)/1e6, 5) for k in ("build_ns", "scan_ns")))
         if name == "stress":
             for label, (_, cost), (a, _), (b, _) in zip(

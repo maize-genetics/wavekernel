@@ -1,4 +1,4 @@
-//! P4 development only. All routes score the intact pair via P3 controls.
+//! P4 synthetic trials. All routes score the intact pair via P3 controls.
 use super::*;
 use crate::bench::adaptive::long_screen::{Cache, Evidence};
 
@@ -88,6 +88,17 @@ fn measure() {
     assert_eq!(env!("WK_PROFILE"), "release");
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input).unwrap();
+    if input.starts_with("confirm-") {
+        for panel in input.split("\n\n") {
+            assert!(panel.starts_with("confirm-"));
+            measure_panel(panel, true);
+        }
+    } else {
+        measure_panel(&input, false);
+    }
+}
+
+fn measure_panel(input: &str, confirmation: bool) {
     let mut lines = input.lines();
     let mode = lines.next().unwrap();
     let pairs: Vec<_> = lines
@@ -104,11 +115,17 @@ fn measure() {
         .unwrap()
         .score(&Batch::new(pairs.clone()).unwrap())
         .unwrap();
-    let mut methods = vec![Plain, Length, Reduction, Unmasked, Masked];
-    let batches = if mode == "reuse" {
+    let mut methods = vec![Plain, Length, Reduction, Unmasked];
+    if !confirmation {
+        methods.push(Masked);
+    }
+    let batches = if mode == "reuse" || mode.ends_with("-reuse") {
         assert_eq!(pairs.len(), 64);
         assert!(pairs.iter().all(|p| p.candidate() == pairs[0].candidate()));
-        methods.extend([ReuseUnmasked, ReuseMasked]);
+        methods.push(ReuseUnmasked);
+        if !confirmation {
+            methods.push(ReuseMasked);
+        }
         [0, 1, 4, 16, 64]
             .windows(2)
             .map(|w| Batch::new(pairs[w[0]..w[1]].to_vec()).unwrap())

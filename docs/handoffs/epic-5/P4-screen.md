@@ -201,7 +201,7 @@ python3 -B -m unittest discover -s tools -p 'test_wk_long*.py'
 python3 -B tools/test_wk_paths.py
 ```
 
-**Next decision:** freeze the unmasked rebuild candidate and independent
-synthetic backgrounds before two operator-rested rounds. Include a mix
-with fewer misses and report the clean-gap cost separately. Neither
-independent confirmation nor performance on maize has been established.
+**Follow-up:** [Two rested confirmation rounds](P4-confirmation.md)
+on fresh synthetic backgrounds confirmed unmasked rebuilding on the
+mixed and 64-query panels. The low-miss panel did not beat the length
+rule; the clean gap regressed. Performance on maize remains untested.

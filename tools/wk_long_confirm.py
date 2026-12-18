@@ -118,6 +118,10 @@ def freeze(out, save):
                 rehearsal_sha256=rehearsal["raw_sha256"],
                 frozen_ns=time.time_ns(), awake_ns=awake_ns())
     header(plan)
+    save_plan(out, plan, save)
+
+
+def save_plan(out, plan, save):
     data = encode(plan)
     (out/"plan.json").write_bytes(data)
     (out/"plan.sha256").write_text(sha(data))
@@ -127,34 +131,35 @@ def freeze(out, save):
     print("Frozen", sha(data), "earliest A", time.ctime((plan["frozen_ns"]+REST)/1e9))
 
 
-def verify_round(plan, name, run, previous, scores):
+def verify_round(plan, name, run, previous, scores, *, verify=verify_worker):
     check(run["round"] == name and run["plan"] == sha(encode(plan))
           and run["rested"] is True and run["command"] and run["before"] == run["after"] == plan["host"]
           and run["start_ns"] >= previous[0] + REST and run["start_awake_ns"] >= previous[1] + REST
           and run["end_ns"] >= run["start_ns"] + run["wall_ns"]
           and run["end_awake_ns"] >= run["start_awake_ns"] + run["wall_ns"],
           "wrong round, plan, power or awake rest interval")
-    return verify_worker(plan, name, run, scores)
+    return verify(plan, name, run, scores)
 
 
-def launch(out, name):
+def launch(out, name, *, validate=header, verify=verify_worker, run_worker=execute,
+           compact=dev.compact, extra=()):
     from run_gap_range import output
     check(os.environ.get("WK_RESTED") == "1", "operator must confirm five awake idle minutes")
     data = (out/"plan.json").read_bytes()
     plan = json.loads(data)
-    header(plan)
+    validate(plan)
     check(sha(data) == (out/"plan.sha256").read_text()
           and all(sha((out/f).read_bytes()) == digest for f, digest in plan["files"].items())
           and sha((out/"rehearsal.jsonl").read_bytes()) == plan["rehearsal_sha256"]
           and output("git", "rev-parse", "HEAD") == plan["revision"]
-          and dev.patch_bytes() == (out/"source.patch").read_bytes(), "changed freeze or checkout")
+          and dev.patch_bytes(extra) == (out/"source.patch").read_bytes(), "changed freeze or checkout")
     previous = plan["frozen_ns"], plan["awake_ns"]
     scores, records = {}, [plan]
     if name == "b":
         first = json.loads((out/"a.json").read_bytes())
-        verify_round(plan, "a", first, previous, scores)
+        verify_round(plan, "a", first, previous, scores, verify=verify)
         check(sha((out/"a.jsonl").read_bytes()) == first["raw_sha256"]
-              and dev.compact(out/"a.jsonl") == first["rows"] and not (out/"a.log").read_bytes(),
+              and compact(out/"a.jsonl") == first["rows"] and not (out/"a.log").read_bytes(),
               "changed A evidence")
         records.append(first)
         previous = first["end_ns"], first["end_awake_ns"]
@@ -164,11 +169,11 @@ def launch(out, name):
     check(before == plan["host"], "host or power drift")
     start, awake = time.time_ns(), awake_ns()
     check(start >= previous[0]+REST and awake >= previous[1]+REST, "less than five minutes rested")
-    run = execute(out, name)
+    run = run_worker(out, name)
     run.update(round=name, plan=sha(data), rested=True, command=sys.argv, before=before,
                after=wk.host_info(), start_ns=start, start_awake_ns=awake,
                end_ns=time.time_ns(), end_awake_ns=awake_ns())
-    verify_round(plan, name, run, previous, scores)
+    verify_round(plan, name, run, previous, scores, verify=verify)
     with (out/f"{name}.json").open("xb") as f:
         f.write(encode(run))
     if name == "b":
