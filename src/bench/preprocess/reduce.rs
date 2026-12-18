@@ -1,6 +1,6 @@
 use crate::Pair;
 
-pub(super) enum Reduction<'a> {
+pub(crate) enum Reduction<'a> {
     Direct(u32),
     Certified(u32),
     Residual(Pair<'a>),
@@ -10,7 +10,7 @@ pub(super) enum Reduction<'a> {
 // with a gap, slide its first diagonal before that gap: it now matches,
 // with no extra opening. Adjacent opposite gaps are dominated by diagonals.
 // Reverse the argument for the suffix; never trim an overlapping base twice.
-fn trim<'a>(pair: Pair<'a>) -> Pair<'a> {
+pub(crate) fn trim<'a>(pair: Pair<'a>) -> Pair<'a> {
     let (a, b) = (pair.query(), pair.candidate());
     let left = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     let (a, b) = (&a[left..], &b[left..]);
@@ -77,7 +77,7 @@ fn lower_bound(a: &[u8], b: &[u8]) -> usize {
     b.len() - a.len() + absent.max(1)
 }
 
-pub(super) fn reduce(pair: Pair<'_>) -> Reduction<'_> {
+pub(crate) fn reduce(pair: Pair<'_>) -> Reduction<'_> {
     let residual = trim(pair);
     let (mut a, mut b) = (residual.query(), residual.candidate());
     if a.len() > b.len() {

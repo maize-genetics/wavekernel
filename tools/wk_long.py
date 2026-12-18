@@ -87,9 +87,18 @@ def fixtures(exe, path):
     return [sha(header + line) for line in lines]
 
 
+def host_info():
+    from run_gap_range import output
+    from wk29_series import power
+    host = dict(os=platform.platform(), arch=platform.machine(), power="unavailable")
+    if sys.platform == "darwin":
+        host.update(chip=output("sysctl", "-n", "machdep.cpu.brand_string"),
+                    memory_bytes=int(output("sysctl", "-n", "hw.memsize")), power=power())
+    return host
+
+
 def metadata(out, path, schema="wk-long-dev-1"):
     from run_gap_range import source_patch, output
-    from wk29_series import power
     extra = ["examples/wk_long.rs", "examples/wk_long", "examples/cpu_path.rs", "tests/reference.rs",
              "tools/wk_long.py", "tools/test_wk_long.py", "tools/wk_paths.py", "tools/test_wk_paths.py"]
     patch = source_patch(extra)
@@ -100,11 +109,7 @@ def metadata(out, path, schema="wk-long-dev-1"):
     exe = out / "wk_long"
     shutil.copy2(Path(target["target_directory"]) / "release/examples/wk_long", exe)
     check(source_patch(extra) == patch, "source changed during build")
-    host = dict(os=platform.platform(), arch=platform.machine(), power="unavailable")
-    if sys.platform == "darwin":
-        host.update(chip=output("sysctl", "-n", "machdep.cpu.brand_string"),
-                    memory_bytes=int(output("sysctl", "-n", "hw.memsize")), power=power())
-    return dict(schema=schema, build=BUILD, command=sys.argv, host=host,
+    return dict(schema=schema, build=BUILD, command=sys.argv, host=host_info(),
                 revision=output("git", "rev-parse", "HEAD"), rustc=output("rustc", "-V"),
                 started_ns=time.time_ns(), timeout_s=TIMEOUT, limit_bytes=LIMIT,
                 files={f: sha((out / f).read_bytes()) for f in ("source.patch", "Cargo.lock", "wk_long")},
@@ -115,13 +120,14 @@ def expired(signum, frame):
     raise TimeoutError("60 s process budget exceeded")
 
 
-def launch(out, cmd, compact_records=None):
+def launch(out, cmd, compact_records=None, *, invocation=None, stdin=None):
     # wait4 reports this child, not the cumulative peak of Cargo and earlier workers.
     name = "-".join(cmd)
     raw, log = out / (name + ".jsonl"), out / (name + ".log")
     with raw.open("xb") as stdout, log.open("xb") as stderr:
         start = time.monotonic_ns()
-        with subprocess.Popen([out / "wk_long", *cmd], stdout=stdout, stderr=stderr) as proc:
+        with subprocess.Popen(invocation or [out / "wk_long", *cmd], stdin=stdin,
+                              stdout=stdout, stderr=stderr) as proc:
             old = signal.signal(signal.SIGALRM, expired)
             signal.alarm(TIMEOUT)
             try:
@@ -274,13 +280,13 @@ def save_records(out, records):
     (out / "evidence.jsonl").write_bytes(body + encode({"sha256": sha(body)}) + b"\n")
 
 
-def load_records(path, jobs, schema, compact_records):
+def load_records(path, jobs, schema, compact_records, *, verify=verify_header):
     local = path.is_dir()
     data = ((path / "evidence.jsonl") if local else path).read_bytes()
     *lines, seal = data.splitlines(keepends=True)
     check(json.loads(seal) == {"sha256": sha(b"".join(lines))}, "evidence checksum")
     meta, *runs = map(json.loads, lines)
-    verify_header(meta, schema)
+    verify(meta, schema)
     check(len(runs) == len(jobs), "missing or extra process")
     if local:
         for name, expected in meta["files"].items():

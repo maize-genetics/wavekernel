@@ -3,6 +3,8 @@
 use super::*;
 
 #[cfg(test)]
+mod long;
+#[cfg(test)]
 pub(crate) mod p3;
 #[cfg(test)]
 mod tiled;
@@ -64,10 +66,57 @@ fn sweep(
     a: &[u8],
     b: &[u8],
     cap: usize,
+    visit: impl FnMut(usize, usize, i32, i32, i32),
+) -> Option<u32> {
+    observed_sweep(a, b, cap, |_| {}, visit)
+}
+
+struct Layout {
+    bound: usize,
+    origin: usize,
+    goal: usize,
+    width: usize,
+}
+
+// m is the shorter length. A paid step can advance i once per layer
+// beyond m, and k ranges from -pad to d+pad. Check even the off-rectangle
+// extensions, both guards and all six rows before allocating anything.
+fn layout(m: usize, n: usize, cap: usize) -> Option<Layout> {
+    let d = n.checked_sub(m)?;
+    let bound = m.checked_add(usize::from(d != 0))?.min(cap);
+    let pad = bound / 2;
+    let origin = pad.checked_add(1)?;
+    let goal = origin.checked_add(d)?;
+    let width = goal.checked_add(pad)?.checked_add(2)?;
+    i32::try_from(width).ok()?;
+    i32::try_from(n.checked_add(bound)?.checked_add(pad)?).ok()?;
+    u32::try_from(d.checked_add(bound)?).ok()?;
+    std::alloc::Layout::array::<i32>(width.checked_mul(6)?).ok()?;
+    Some(Layout {
+        bound,
+        origin,
+        goal,
+        width,
+    })
+}
+
+fn observed_sweep(
+    a: &[u8],
+    b: &[u8],
+    cap: usize,
+    allocated: impl FnOnce(usize),
     mut visit: impl FnMut(usize, usize, i32, i32, i32),
 ) -> Option<u32> {
     let (a, b) = if a.len() <= b.len() { (a, b) } else { (b, a) };
     let d = b.len() - a.len();
+    // All routes enforce a much smaller length ceiling. An invalid layout
+    // is a programming error, never an ordinary exhausted-cap result.
+    let Layout {
+        bound,
+        origin,
+        goal,
+        width,
+    } = layout(a.len(), b.len(), cap).expect("admitted excess lengths fit signed offsets");
     let prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     if prefix == a.len() {
         let e = usize::from(d != 0);
@@ -78,14 +127,17 @@ fn sweep(
     // excess by B. Each deletion costs at least two excess units, even
     // inside an open gap. The tighter band for min(B, cap) retains every
     // endpoint path within that budget, including an exact-cap finish.
-    let bound = (a.len() + usize::from(d != 0)).min(cap);
-    let pad = bound / 2;
-    let origin = pad + 1;
-    let goal = origin + d;
-    let last = goal + pad;
-    let row = || vec![-1i32; last + 2]; // unreachable guards on both sides
+    let last = width - 2;
+    let row = || vec![-1i32; width]; // unreachable guards on both sides
     let mut matches = [row(), row(), row(), row()];
     let mut deletes = [row(), row()];
+    allocated(
+        matches
+            .iter()
+            .chain(&deletes)
+            .map(|r| r.capacity() * size_of::<i32>())
+            .sum(),
+    );
     matches[0][origin] = prefix as i32;
 
     // At (i,j), k=j-i. Reweight each edge by subtracting its change in k.

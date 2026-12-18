@@ -3,7 +3,7 @@ use super::workload::{Inputs, splitmix64};
 use serde::Serialize;
 
 #[cfg(any(feature = "wfa2", test))]
-mod reduce;
+pub(crate) mod reduce;
 #[cfg(feature = "wfa2")]
 mod trials;
 #[cfg(feature = "wfa2")]
