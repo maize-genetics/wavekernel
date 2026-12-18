@@ -1,6 +1,6 @@
 # WK29 block 3 · independent chr5–6 inputs
 
-This is the unscored input lock for [WK29 block 3](../../../docs/handoffs/WK29-freeze.md).
+This is the unscored input lock for [WK29 block 3](../../../docs/handoffs/epic-3/WK29-freeze.md).
 The loci are new, the chromosomes are not. No alignment, score, timing or
 confirmation data enter selection.
 

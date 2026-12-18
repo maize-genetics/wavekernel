@@ -29,9 +29,9 @@ workload sample: 65,534 entries repeat a short pair to force a dispatch split.
 Neither the fallback fraction nor these timings predict performance.
 
 - Apple M5 integrated GPU, Metal, macOS 26.6.2 (25G83), Rust 1.96.1,
-  wgpu 31.0.1. [WK05](handoffs/WK05.md) pipeline from `8a173d2`,
+  wgpu 31.0.1. [WK05](handoffs/epic-1/WK05.md) pipeline from `8a173d2`,
   16,384 bytes granted per workgroup, inclusive `S = 288`.
-- [WFA2 v2.3.5](handoffs/WK03.md), `biodiff-wfa2-sys = 2.3.5`, locked
+- [WFA2 v2.3.5](handoffs/epic-1/WK03.md), `biodiff-wfa2-sys = 2.3.5`, locked
   release build. A separate one-worker scorer evaluated every input.
   The four-worker recovery pool received only raw `OverLimit` positions.
 - The test checks raw completions against WFA2 and `OverLimit` iff the
@@ -48,7 +48,7 @@ Neither the fallback fraction nor these timings predict performance.
 
 ### Reproduce
 
-Use the [WK03 toolchain](handoffs/WK03.md) with CMake available. From the
+Use the [WK03 toolchain](handoffs/epic-1/WK03.md) with CMake available. From the
 repository root:
 
 ```sh

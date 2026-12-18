@@ -20,7 +20,7 @@ from wk_excess import peak_rss
 
 ORDER = ("control-a", "control-b", "control-c", "eval-a", "eval-b")
 REST_NS = 300 * 10**9
-PROTOCOL = Path("docs/handoffs/WK29-freeze.md")
+PROTOCOL = Path("docs/handoffs/epic-3/WK29-freeze.md")
 
 
 def sha(path):

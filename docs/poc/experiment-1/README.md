@@ -99,7 +99,7 @@ python3 -B tools/sweet_spot.py docs/poc/experiment-1/round-{1,2}.jsonl.gz --out 
 rsvg-convert runs/replayed/heatmap.svg -o runs/replayed/heatmap.png
 ```
 
-For a fresh measurement follow the [WFA2 prerequisites](../../handoffs/WK03.md)
+For a fresh measurement follow the [WFA2 prerequisites](../../handoffs/epic-1/WK03.md)
 on an idle Apple silicon Mac with stable power. Run from the repository root.
 Use a new output directory each time; do not overlap the two timed processes.
 

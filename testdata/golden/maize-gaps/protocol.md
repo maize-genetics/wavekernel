@@ -6,8 +6,8 @@ The sampling unit is a new locus, not a reversed pair or a timing trial.
 
 ## Freeze inputs before scoring
 
-From the repository root, use the [WK03](../../../docs/handoffs/WK03.md)
-and [WK16](../../../docs/handoffs/WK16.md) external caches. Check all five
+From the repository root, use the [WK03](../../../docs/handoffs/epic-1/WK03.md)
+and [WK16](../../../docs/handoffs/epic-2/WK16.md) external caches. Check all five
 assembly hashes, EDTA, Dryad 265581 and the 24 consumed members against
 [the WK24 source lock](../maize-v3/panel/sources.tsv). No download or scoring
 in [the generator](../../../tools/maize_gaps.py). On a fresh checkout:
@@ -95,9 +95,9 @@ pass class, coordinate, annotation, ID or oracle to the routing rule.
    This single timed diagnostic is not a score arm. It includes scanning
    non-proposals, but not full fallback for them. No speed claim from it.
 
-Use one release binary and the [WK21](../../../docs/handoffs/WK21.md)
+Use one release binary and the [WK21](../../../docs/handoffs/epic-3/WK21.md)
 stability controls (three independent initial/sustained launches), then
-two [WK22](../../../docs/handoffs/WK22.md) evaluation launches. Rest for
+two [WK22](../../../docs/handoffs/epic-3/WK22.md) evaluation launches. Rest for
 at least five idle minutes before each. Two warmups, ten paired trials,
 rotate every two and reverse odd trials. Check the ordered oracle and all
 raw statuses on every call. For each cell require comparator/candidate

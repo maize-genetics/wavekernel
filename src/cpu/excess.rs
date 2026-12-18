@@ -1,5 +1,5 @@
 //! P1C: exact score-only wavefront indexed by cost minus diagonal.
-//! See docs/handoffs/excess-wavefront.md for the endpoint and band proofs.
+//! See docs/handoffs/epic-3/02-exact-alignment/P1C-excess-wavefront.md for the endpoint and band proofs.
 use super::*;
 
 #[cfg(test)]

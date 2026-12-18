@@ -8,10 +8,10 @@ synthetic workloads; neither batch size nor length alone predicts a win.
 Retain [Phase 2 guidance](wavekernel-phase-2.md) outside these tests.
 
 **17 December 2026 · `e48dd2d` · Apple M5, 24 GiB, AC.** All three
-WK21 controls and both [frozen evaluations](../handoffs/WK29-freeze.md)
+WK21 controls and both [frozen evaluations](../handoffs/epic-3/WK29-freeze.md)
 passed replay, with stable power and zero discrepancies. Peak RSS was
 182,829,056 / 191,774,720 bytes in evaluations A / B, below 1 GiB.
-[WK29 notes](../handoffs/WK29.md#rested-results) record setup, limits,
+[WK29 notes](../handoffs/epic-3/WK29.md#rested-results) record setup, limits,
 extremes, hashes and how to replay every comparison.
 
 Values below are **A / B**, never pooled. Times are end-to-end ms;
@@ -24,7 +24,7 @@ are inconclusive. No actual GPU completions means no GPU verdict.
 
 ## Every exact score: long gaps
 
-Keep input order and the [frozen scorer](../handoffs/excess-wavefront.md):
+Keep input order and the [frozen scorer](../handoffs/epic-3/02-exact-alignment/P1C-excess-wavefront.md):
 absolute length difference 6,001–10,000 bp, both lengths ≤14,000 bp,
 WFA2 otherwise. Both four- and ten-worker excess pools won 10/10 in
 each round against each of inline, four- and ten-worker WFA2 in all
@@ -80,7 +80,7 @@ against sequential, pool and Metal-first: inconclusive.
 ## Every exact score: selective screening regression
 
 **Stop adding screens to this route.** Across nine published cells, no
-live method passed the [P5 backend gate](../handoffs/selective-screen.md).
+live method passed the [P5 backend gate](../handoffs/epic-3/01-prescreen/P4-P5-selective-screen.md).
 The sketch and unmasked 5%, 10% and 25% variants beat length alone on
 repeat and ordinary, but all eight comparisons failed against the CPU
 pool. Length alone also lost to the pool on 50–287 bp gaps and complex
@@ -99,7 +99,7 @@ not supersede the independent excess CPU result.
 **Keep full-window fixed-bound CPU ranking.** All 24 reserved chr7–8
 groups (138 candidates, 16 groups with ties) matched exhaustive WFA2
 including tie order. Each time covers the **whole 24-query pass**, not
-one call. [Short windows](../handoffs/WK25.md) can change the winner.
+one call. [Short windows](../handoffs/epic-3/WK25.md) can change the winner.
 
 | Queries/call | Fixed inline median | Fixed 4 median | Fixed 10 median | Fixed 10 p95 | Fixed 10 groups/s | Batched Metal median |
 |---|---:|---:|---:|---:|---:|---:|

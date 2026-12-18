@@ -6,9 +6,9 @@ An experiment in wavefront alignment on Apple silicon using Rust, wgpu and Metal
 
 For mixed long maize windows on the tested Apple M5, use the
 [explicit CPU policy](#exact-cpu-scoring-from-rust) with ten workers and
-`CpuPolicy::Excess2000`. [Epic 4 P1](docs/handoffs/epic4-p1.md) confirmed
+`CpuPolicy::Excess2000`. [Epic 4 P1](docs/handoffs/epic-4/P1-cpu-cutoff.md) confirmed
 the cutoff at ten and four workers. Plain WFA2 remains the default CPU
-method. [Tiled Metal](docs/handoffs/epic4-p2.md) is experimental and test-only.
+method. [Tiled Metal](docs/handoffs/epic-4/P2-metal-scaling.md) is experimental and test-only.
 
 [Phase 2 recommendation](docs/poc/wavekernel-phase-2.md): keep explicit
 backend choices. On the tested M5, ten-worker WFA2 beat the automatic
@@ -31,7 +31,7 @@ cargo test --locked
 cargo run --locked -- --help
 ```
 
-See [WK03](docs/handoffs/WK03.md) to build the optional WFA2 CPU reference or reproduce the maize panel.
+See [WK03](docs/handoffs/epic-1/WK03.md) to build the optional WFA2 CPU reference or reproduce the maize panel.
 
 ## Exact CPU scoring from Rust
 
@@ -54,13 +54,13 @@ cargo run --locked --release --features wfa2 --example rank_minimum
   all tied IDs in input order, even if the minimum exceeds the attempt limit.
 
 One worker runs inline. Larger counts create a private pool; reuse it
-across calls to avoid repeated startup. See the [Rust API handoff](docs/handoffs/epic4-p4.md)
+across calls to avoid repeated startup. See the [Rust API handoff](docs/handoffs/epic-4/P4-rust-api.md)
 for ownership, error handling and the measured scope of these policies.
 
 ## Metal scoring and recovery
 
-On an Apple silicon Mac, verify [WK04 batch transport](docs/handoffs/WK04.md)
-and [WK05 bounded scoring](docs/handoffs/WK05.md) on a real Metal device:
+On an Apple silicon Mac, verify [WK04 batch transport](docs/handoffs/epic-1/WK04.md)
+and [WK05 bounded scoring](docs/handoffs/epic-1/WK05.md) on a real Metal device:
 
 ```sh
 cargo test --locked --release --features gpu --test gpu_batch -- --nocapture
@@ -99,29 +99,29 @@ and marks every minimum. This compares fixed windows, not ancestry or
 haplotype identity. It does not score the holdout; see the
 [separate parity-gated evaluation](docs/poc/wavekernel-benchmark.md#reproduce).
 
-[WK16](docs/handoffs/WK16.md) compares B97 and Ki11 at 48 new evaluation
+[WK16](docs/handoffs/epic-2/WK16.md) compares B97 and Ki11 at 48 new evaluation
 loci. The two founders tied at 35 loci with centered 150 bp windows and
 16 with the full 1 kb windows. Check the frozen inputs and replay
 the results headlessly with `python3 -B tools/test_wk16.py`.
 
-[WK24](docs/handoffs/WK24.md) adds separate query-to-many groups with
+[WK24](docs/handoffs/epic-3/WK24.md) adds separate query-to-many groups with
 nested short and full windows. Run `python3 -B tools/test_wk24.py` to
 check the splits and `cargo test --locked --release --features wfa2 --example wk24`
-to replay every development cost and tied minimum. [WK29](docs/handoffs/WK29.md)
+to replay every development cost and tied minimum. [WK29](docs/handoffs/epic-3/WK29.md)
 completed the final evaluation; those groups are no longer held out.
 
-[WK25](docs/handoffs/WK25.md) found a unique short-window winner that
-lost at full length. [WK26](docs/handoffs/WK26.md) instead prunes only
+[WK25](docs/handoffs/epic-3/WK25.md) found a unique short-window winner that
+lost at full length. [WK26](docs/handoffs/epic-3/WK26.md) instead prunes only
 proven nonwinners, preserving the exact minimum and every tied ID.
 Run `cargo run --locked --release --features wfa2 --example wk_rank`
 for synthetic and development groups, or `python3 -B tools/test_wk_rank.py`
 to replay the shared CPU/Metal pilot without hardware. This minimum-only
 experiment does not change all-score behavior.
 
-For the [independent-query CPU pilot](docs/handoffs/rank-groups.md), run
+For the [independent-query CPU pilot](docs/handoffs/epic-3/02-exact-alignment/P3A-rank-groups.md), run
 `cargo run --locked --release --features wfa2 --example wk_rank -- --groups`.
 It compares inline, four- and ten-worker ranking on WK24 development only.
-On Apple silicon, the [batched Metal pilot](docs/handoffs/rank-metal.md)
+On Apple silicon, the [batched Metal pilot](docs/handoffs/epic-3/02-exact-alignment/P3B-rank-metal.md)
 uses `--all-features` and `--metal-groups` to compare submission sizes
 and rerun the fixed-bound CPU controls.
 
@@ -137,7 +137,7 @@ Each takes a round number (`1` or `2`):
 - [Experiment 3](docs/poc/experiment-3/README.md): four-way structural
   preprocessing comparison (`--preprocess` and `--preprocess-50k`).
 
-Check the [WK07 report format and comparison rule](docs/handoffs/WK07.md)
+Check the [WK07 report format and comparison rule](docs/handoffs/epic-1/WK07.md)
 headlessly. After parity passes, run a smoke check on Apple silicon:
 
 ```sh
@@ -150,63 +150,63 @@ and recovery, or `--maize` for separate frozen development workloads. For
 the full matrix use `bench --full`; add `--parity-verified` only after
 verifying this machine and build. Smoke runs never declare winners.
 
-Use `bench --profile-metal` for the [WK09 paired replay](docs/handoffs/WK09.md).
+Use `bench --profile-metal` for the [WK09 paired replay](docs/handoffs/epic-2/WK09.md).
 It compares ordinary and instrumented Metal on three fixed WK08 workloads
 and reports host phases and optional device timestamps without declaring a winner.
 
-Use `bench --workgroup-sizes` for the [WK10 lane comparison](docs/handoffs/WK10.md).
+Use `bench --workgroup-sizes` for the [WK10 lane comparison](docs/handoffs/epic-2/WK10.md).
 It tests supported widths of 16, 32, 64 and 128 lanes with one pair per
 workgroup. After all-width parity passes, add `--parity-verified` for
 release decisions against the unchanged 64-lane default.
 
-Use `bench --score-limits` for the [WK11 storage comparison](docs/handoffs/WK11.md).
+Use `bench --score-limits` for the [WK11 storage comparison](docs/handoffs/epic-2/WK11.md).
 It holds width at 64 lanes and measures inclusive limits 32, 64, 128 and
 288, including exact CPU recovery. Add `--parity-verified` only after
 all-limit parity passes. Ordinary scoring still uses the original bound.
 
-Use `bench --extensions` for the [WK12 match-loop comparison](docs/handoffs/WK12.md).
+Use `bench --extensions` for the [WK12 match-loop comparison](docs/handoffs/epic-2/WK12.md).
 It pairs ordinary and profiled runs of scalar bytes, word-wise bytes and
 two-bit DNA. Only ordinary latency counts toward `--parity-verified`
 decisions. The scalar byte loop remains the default.
 
-Use `bench --pairs-per-group` for the [WK13 sharing comparison](docs/handoffs/WK13.md).
+Use `bench --pairs-per-group` for the [WK13 sharing comparison](docs/handoffs/epic-2/WK13.md).
 It divides 64 lanes among one, two or four pairs at the same inclusive
 limit of 32. Mixed workloads also time grouping and restoring input order.
 Run parity before adding `--parity-verified`. Ordinary scoring still uses
 one pair per workgroup.
 
-Use `bench --async-batches` for the [WK14 transport comparison](docs/handoffs/WK14.md).
+Use `bench --async-batches` for the [WK14 transport comparison](docs/handoffs/epic-2/WK14.md).
 It measures isolated calls and eight-batch streams with one or two
 outstanding Metal submissions. Only stream throughput is eligible for
 `--parity-verified` decisions. The public scorers remain synchronous.
 
-Use `bench --crossover-plan` to inspect [WK15](docs/handoffs/WK15.md)
+Use `bench --crossover-plan` to inspect [WK15](docs/handoffs/epic-2/WK15.md)
 without a GPU. `bench --crossover` screens inline WFA2 and pools of 2,
 4, 6, 8 and 10 against two-bit Metal, then repeats the frozen comparisons
 on fresh synthetic inputs. Recovery always uses four workers. Run release
 parity before adding `--parity-verified`.
 
-Use `bench --selection` for the [WK19 M5 comparison](docs/handoffs/WK19.md).
+Use `bench --selection` for the [WK19 M5 comparison](docs/handoffs/epic-2/WK19.md).
 It times a frozen rule against inline WFA2, ten workers and two-bit Metal.
 Run release parity before adding `--parity-verified`. Replay the retained
 evidence without a GPU with `python3 -B tools/test_wk19.py`.
 
-Use `bench --packed-limits` for the [WK20](docs/handoffs/WK20.md)
-byte/two-bit by score-limit sweep. [WK21](docs/handoffs/WK21.md)'s
+Use `bench --packed-limits` for the [WK20](docs/handoffs/epic-3/WK20.md)
+byte/two-bit by score-limit sweep. [WK21](docs/handoffs/epic-3/WK21.md)'s
 `bench --metal-variance` pairs ordinary and profiled calls before and
 after 60 seconds of Metal load. Both use ten-worker WFA2 and four recovery
 workers. Follow the handoffs for parity, host labels and independent launches.
 Replay both pilots headlessly with `python3 -B tools/test_wk_controls.py`.
 
 Three opt-in all-score experiments share paired WFA2 and two-bit Metal
-controls: [WK22](docs/handoffs/WK22.md) `bench --progressive` retries
-only capacity misses, [WK23](docs/handoffs/WK23.md) `bench --similarity`
-groups by sampled matches, and [WK28](docs/handoffs/WK28.md)
+controls: [WK22](docs/handoffs/epic-3/WK22.md) `bench --progressive` retries
+only capacity misses, [WK23](docs/handoffs/epic-3/WK23.md) `bench --similarity`
+groups by sampled matches, and [WK28](docs/handoffs/epic-3/WK28.md)
 `bench --hybrid` compares sequential and concurrent splits. Replay the
 pilots with `python3 -B tools/test_wk_adaptive.py`. These single launches
 do not establish winners or change the explicit backend recommendation.
 
-[Long maize prescreen](docs/handoffs/maize-prescreen.md) compares length
+[Long maize prescreen](docs/handoffs/epic-3/01-prescreen/01-baseline.md) compares length
 bypass, masked and unmasked 21-mer chains, and certified single gaps.
 On 2,048 held-out mixed pairs, length alone avoided 128 of 156 Metal
 misses. Chaining avoided another 15 but increased total time. The
@@ -217,14 +217,14 @@ opt-in `bench --prescreen` development run.
 
 `ExactScorer::score_with_length_bypass` sends proven capacity misses
 directly to the configured WFA2 pool. Use `ExactScorer::score` for raw
-Metal statuses on every pair. The [worker-matched comparison](docs/handoffs/length-bypass.md)
+Metal statuses on every pair. The [worker-matched comparison](docs/handoffs/epic-3/01-prescreen/P1-length-bypass.md)
 (`bench --length-matched`) uses the same four or ten workers for bypass
 and recovery in each comparison.
 
 The [Phase 3 results](docs/poc/wavekernel-phase-3.md) separate exact ranking
-from returning every score. [WK29's rested evaluations](docs/handoffs/WK29.md#rested-results)
+from returning every score. [WK29's rested evaluations](docs/handoffs/epic-3/WK29.md#rested-results)
 confirmed full-window CPU ranking with all ties and the 6,001 bp
-[excess-cost policy](docs/handoffs/excess-wavefront.md). [Epic 4 P1](docs/handoffs/epic4-p1.md)
+[excess-cost policy](docs/handoffs/epic-3/02-exact-alignment/P1C-excess-wavefront.md). [Epic 4 P1](docs/handoffs/epic-4/P1-cpu-cutoff.md)
 then confirmed the 2,000 bp extension on different loci. Run the offline
 WK29 checks with `python3 -B tools/test_wk29.py`.
 

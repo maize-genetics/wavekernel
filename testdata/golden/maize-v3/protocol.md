@@ -73,4 +73,4 @@ verified structural variants or ancestry truth are supplied.
 `development-oracle.jsonl` follows manifest order, one line per `(query,bp)`.
 `ids` and `costs` are parallel arrays; `winners` contains **all** IDs
 at `minimum` in input order. Only 1 kb defines the full-window answer.
-See [WK24](../../../docs/handoffs/WK24.md) for reproduction and lock hashes.
+See [WK24](../../../docs/handoffs/epic-3/WK24.md) for reproduction and lock hashes.

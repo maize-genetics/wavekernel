@@ -15,7 +15,7 @@ Set up Epic 2 in the existing WaveKernel repository, following the structure of 
 ### Notes for the setup session
 
 - The priority column is a planning recommendation. Epic 1 used `epic` and `agent-task` labels. Avoid creating extra labels for these priorities.
-- All commands in the drafts are **existing baseline checks**. During implementation, add the concrete command for each new variant, its targeted tests and the observed output to the associated handoff in `docs/handoffs/WKNN.md`. A baseline test alone cannot verify a proposed feature.
+- All commands in the drafts are **existing baseline checks**. During implementation, add the concrete command for each new variant, its targeted tests and the observed output to the associated handoff in `docs/handoffs/epic-2/WKNN.md`. A baseline test alone cannot verify a proposed feature.
 - Each task can be assigned independently once its prerequisites are resolved. Give each task a focused branch and PR following current repository practice. Keep the default build GPU-free. Use the current [CI workflow](https://github.com/maize-genetics/wavekernel/blob/main/.github/workflows/ci.yml) for headless checks.
 - Hardware-dependent work may return an explicit evidence gap. Missing hardware leaves that platform unverified. Preserve the sequencing through WK18, while allowing WK19 to summarize available Apple results separately from pending vendor tests.
 
@@ -42,7 +42,7 @@ Where does the current GPU path spend its time, and for which sequence pairs, ba
 ### Three separate decisions
 
 - **Numerical correctness.** Preserve global, score-only affine alignment on uppercase A/C/G/T. Match = 0, substitution = 1 and a gap of length *k* costs *1 + k*, including terminal gaps. Compare raw in-range costs, capacity classifications and every final ordered result with WFA2. Only `OverLimit` triggers exact CPU recovery. Report unexpected failures.
-- **Performance.** Keep the [WK07 protocol](https://github.com/maize-genetics/wavekernel/blob/main/docs/handoffs/WK07.md). Time validated in-memory pairs through ordered host results, including packing, synchronization, readback and recovery. Separate cold setup, warm each engine twice and rotate order across ten paired trials. GPU wins require CPU time divided by GPU time above 1.05 in at least eight trials. CPU wins require that ratio below 1/1.05 in at least eight. Otherwise report inconclusive. Require release builds, same-configuration parity, zero disagreements and real GPU completions in every qualifying trial.
+- **Performance.** Keep the [WK07 protocol](../handoffs/epic-1/WK07.md). Time validated in-memory pairs through ordered host results, including packing, synchronization, readback and recovery. Separate cold setup, warm each engine twice and rotate order across ten paired trials. GPU wins require CPU time divided by GPU time above 1.05 in at least eight trials. CPU wins require that ratio below 1/1.05 in at least eight. Otherwise report inconclusive. Require release builds, same-configuration parity, zero disagreements and real GPU completions in every qualifying trial.
 - **Biological usefulness.** Report candidate discrimination, between-founder ambiguity and fallback by candidate class separately. Preserve the original frozen panel as regression data. Evaluate new hypotheses with independent inputs.
 
 ### Dependency order
@@ -138,7 +138,7 @@ Shader changes, workload selection and changing the winner rule.
 
 ### Verification commands
 
-Run these baseline checks and record the new experiment’s commands and results in `docs/handoffs/WK09.md`.
+Run these baseline checks and record the new experiment’s commands and results in `docs/handoffs/epic-2/WK09.md`.
 
 ```sh
 cargo test --locked --test bench_report
@@ -190,7 +190,7 @@ Packing several pairs into a group or changing the storage limit.
 
 ### Verification commands
 
-Run these baseline checks and record the new experiment’s commands and results in `docs/handoffs/WK10.md`.
+Run these baseline checks and record the new experiment’s commands and results in `docs/handoffs/epic-2/WK10.md`.
 
 ```sh
 cargo test --locked --release --features gpu --test gpu_score -- --nocapture
@@ -242,7 +242,7 @@ Approximate banding, clipped scores and automatic routing.
 
 ### Verification commands
 
-Run these baseline checks and record the new experiment’s commands and results in `docs/handoffs/WK11.md`.
+Run these baseline checks and record the new experiment’s commands and results in `docs/handoffs/epic-2/WK11.md`.
 
 ```sh
 cargo test --locked --features gpu --lib
@@ -294,7 +294,7 @@ Changing the alphabet, scoring model or existing on-disk fixtures.
 
 ### Verification commands
 
-Run these baseline checks and record the new experiment’s commands and results in `docs/handoffs/WK12.md`.
+Run these baseline checks and record the new experiment’s commands and results in `docs/handoffs/epic-2/WK12.md`.
 
 ```sh
 cargo test --locked --features gpu --lib
@@ -347,7 +347,7 @@ Changes to CPU recovery or the scoring objective.
 
 ### Verification commands
 
-Run these baseline checks and record the new experiment’s commands and results in `docs/handoffs/WK13.md`.
+Run these baseline checks and record the new experiment’s commands and results in `docs/handoffs/epic-2/WK13.md`.
 
 ```sh
 cargo test --locked --release --features gpu --test gpu_score -- --nocapture
@@ -399,7 +399,7 @@ Kernel tuning, unbounded queues and changes to the public scoring contract.
 
 ### Verification commands
 
-Run these baseline checks and record the new experiment’s commands and results in `docs/handoffs/WK14.md`.
+Run these baseline checks and record the new experiment’s commands and results in `docs/handoffs/epic-2/WK14.md`.
 
 ```sh
 cargo test --locked --release --features gpu --test gpu_batch -- --nocapture
@@ -452,7 +452,7 @@ An exhaustive Cartesian product, interpolation between tested sizes and changing
 
 ### Verification commands
 
-Run these baseline checks and record the new experiment’s commands and results in `docs/handoffs/WK15.md`.
+Run these baseline checks and record the new experiment’s commands and results in `docs/handoffs/epic-2/WK15.md`.
 
 ```sh
 cargo test --locked --test bench_report
@@ -504,7 +504,7 @@ Relabeling the prior holdout as unseen, changing past thresholds or adding a pro
 
 ### Verification commands
 
-Run these baseline checks and record the new experiment’s commands and results in `docs/handoffs/WK16.md`.
+Run these baseline checks and record the new experiment’s commands and results in `docs/handoffs/epic-2/WK16.md`.
 
 ```sh
 python3 -B tools/check_maize.py
@@ -557,7 +557,7 @@ Browser integration, Direct3D 12 support and CUDA-specific code.
 
 ### Verification commands
 
-Run these baseline checks and record the new experiment’s commands and results in `docs/handoffs/WK17.md`.
+Run these baseline checks and record the new experiment’s commands and results in `docs/handoffs/epic-2/WK17.md`.
 
 ```sh
 cargo test --locked
@@ -611,7 +611,7 @@ A mandatory CUDA dependency, cross-machine speedup claims and comparisons that s
 
 ### Verification commands
 
-Run these baseline checks and record the new experiment’s commands and results in `docs/handoffs/WK18.md`.
+Run these baseline checks and record the new experiment’s commands and results in `docs/handoffs/epic-2/WK18.md`.
 
 ```sh
 cargo test --locked --release --features wfa2 --test reference
@@ -663,7 +663,7 @@ Automatic production rollout, traceback, mapping and integration into TASSEL or 
 
 ### Verification commands
 
-Run these baseline checks and record the new experiment’s commands and results in `docs/handoffs/WK19.md`.
+Run these baseline checks and record the new experiment’s commands and results in `docs/handoffs/epic-2/WK19.md`.
 
 ```sh
 cargo test --locked

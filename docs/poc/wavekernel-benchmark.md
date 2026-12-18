@@ -31,7 +31,7 @@ The host timer cannot isolate GPU execution from packing or synchronization.
 Grouped runs used 1, 32, 256, 2,048 and 8,192 pairs. Mixed starts at 32:
 a singleton cannot mix workloads. SplitMix64 seed `0x574b3037`, nominal
 80/10/10 substitutions/insertions/deletions. Larger sizes extend prefixes;
-the event rate is not the optimal cost. See [WK07](../handoffs/WK07.md)
+the event rate is not the optimal cost. See [WK07](../handoffs/epic-1/WK07.md)
 for generation and mixing order.
 
 - **150 bp, 1%:** CPU at every size. One worker had lower median latency
@@ -75,7 +75,7 @@ latencies or fresh-boot estimates.
 After two warmups per engine, time identical validated in-memory batches
 through ordered host results, including packing, submission, synchronization,
 readback and any recovery. Rotate and reverse engine order; repeat small
-batches per [WK07](../handoffs/WK07.md). For each CPU path separately,
+batches per [WK07](../handoffs/epic-1/WK07.md). For each CPU path separately,
 at least eight of ten paired CPU/Metal latency ratios must exceed 1.05 for
 Metal or fall below 1/1.05 for CPU. Otherwise inconclusive. The pool is
 primary. JSONL `summary` records give all ratios and quartiles, `trial`
@@ -132,7 +132,7 @@ interiors, not ancestry or haplotypes. It does not locate windows.
 ## Reproduce
 
 From the repository root, use the pinned Rust toolchain and [WK03 CMake
-setup](../handoffs/WK03.md). Run on a Mac with Metal access. Stop on any
+setup](../handoffs/epic-1/WK03.md). Run on a Mac with Metal access. Stop on any
 failure. Only attest parity on the same machine, build and score limit.
 Write fresh results outside the checked-in evidence:
 
