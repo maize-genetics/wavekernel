@@ -120,7 +120,7 @@ pub(crate) fn expanded_initial(
     parallel(cpu, batch, trace, start, excess::score_expanded)
 }
 
-/// P2B only. Protect the new interval; the P2A jobs always run uncapped.
+/// P2B and Epic 4 P1. P1 always runs uncapped.
 #[derive(Clone, Copy, Serialize)]
 pub(crate) struct GapRange {
     pub minimum: usize,
@@ -134,6 +134,10 @@ pub(crate) struct Attempts {
 }
 
 impl GapRange {
+    pub fn routes(self, pair: &Pair<'_>) -> bool {
+        excess::in_range(pair, self.minimum)
+    }
+
     pub fn score(
         self,
         cpu: &mut CpuScorer,
@@ -143,7 +147,7 @@ impl GapRange {
         counts: &Attempts,
     ) -> Result<Vec<PairResult>, BatchError<CpuError>> {
         parallel(cpu, batch, trace, start, |p| {
-            if !excess::in_range(p, self.minimum) {
+            if !self.routes(p) {
                 return score_on_worker(p);
             }
             counts.excess.fetch_add(1, Ordering::Relaxed);

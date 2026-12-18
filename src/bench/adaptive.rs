@@ -1,7 +1,11 @@
 //! Opt-in all-score experiments. Only the workload driver sees seeds and labels.
+#[cfg(feature = "wfa2")]
+mod p1;
 mod prescreen;
 mod schedule;
 
+#[cfg(feature = "wfa2")]
+pub use p1::measure_p1;
 pub use prescreen::certified_gap;
 use prescreen::{reuse, sparse};
 #[cfg(feature = "wfa2")]

@@ -1,0 +1,36 @@
+{
+  "cells": {
+    "gap_2000_3999": {
+      "n": 64,
+      "sha256": "9175388f86e64241a0a82f6128791ce335d778f19decbba6055a5bda6c2bf2d7",
+      "shortfall": 0
+    },
+    "gap_4000_6000": {
+      "n": 64,
+      "sha256": "705e20ef0e50d56044bf099ab058b70a7516f0a65983b6a60443467d2450f676",
+      "shortfall": 0
+    },
+    "mixed": {
+      "n": 2048,
+      "sha256": "d5ba706f7834ee1872fa2b873f9a025ac4f9c7ab8de76fa1662b6d4c2f55642d",
+      "shortfall": 0
+    }
+  },
+  "counts": {
+    "ambiguous": 18,
+    "anchor": 1870,
+    "delta": 67,
+    "duplicate": 169,
+    "nominated": 19350,
+    "other": 5983,
+    "overlap": 427,
+    "quota": 8430,
+    "selected": 2176,
+    "size": 210
+  },
+  "maize_gaps": "25b78edf045048358e7d731694fbaa8eae905b306fb4b4365f4e92d14c6569c4",
+  "manifest": "54edcb6a74db8775bf328ee66b82e05781117b42b3985d9f0380471793b232c9",
+  "salt": "wavekernel-epic4-p1-v1",
+  "sources": "23644a81a323dc3389957bdc92d3bdb899d4202108016a1ee960eb5403b51265",
+  "wk29": "fdf2ec11c2cdd67c533640a68fd65121e04fb54723563028ac7be7f2e45ba1dd"
+}

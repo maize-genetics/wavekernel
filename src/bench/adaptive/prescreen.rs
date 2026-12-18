@@ -51,7 +51,7 @@ pub(super) fn confirmation_inputs(cell: &str) -> Result<Inputs, String> {
     )
 }
 
-fn locked_inputs(path: &str, info: &Value) -> Result<Inputs, String> {
+pub(super) fn locked_inputs(path: &str, info: &Value) -> Result<Inputs, String> {
     let text = fs::read_to_string(path)
         .map_err(|e| format!("{path}: {e}; see the panel protocol in testdata/golden"))?;
     if info["sha256"] != digest(Sha256::new_with_prefix(text.as_bytes())) {

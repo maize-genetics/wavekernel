@@ -350,7 +350,7 @@ fn restore(
     Ok(())
 }
 
-fn admit(batch: &Batch<'_>) -> Result<(), String> {
+pub(super) fn admit(batch: &Batch<'_>) -> Result<(), String> {
     if batch.pairs.len() > MAX_PAIRS
         || batch
             .pairs

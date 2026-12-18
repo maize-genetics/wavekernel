@@ -16,10 +16,10 @@ def output(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
-def source_patch():
+def source_patch(extra_paths=()):
     # Include the untracked example and modules, not unrelated reports or raw runs.
     paths = ["Cargo.toml", "Cargo.lock", "build.rs", "src", "examples/wk_gap_range.rs",
-             "tools/run_gap_range.py"]
+             "tools/run_gap_range.py", *extra_paths]
     patch = subprocess.check_output(["git", "diff", "--binary", "HEAD", "--", *paths])
     extra = subprocess.check_output(["git", "ls-files", "-oz", "--exclude-standard", "--", *paths])
     for name in filter(None, extra.split(b"\0")):
