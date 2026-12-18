@@ -3,6 +3,8 @@ use super::*;
 use serde::Serialize;
 use std::{cmp::Reverse, sync::Mutex, time::Instant};
 
+pub(crate) use super::excess::eligible as excess_eligible;
+
 #[derive(Serialize)]
 pub(crate) struct Task {
     pub id: u32,
@@ -39,6 +41,7 @@ impl Trace {
         cpu: &mut CpuScorer,
         batch: &Batch<'_>,
         start: Instant,
+        align: impl Fn(&Pair<'_>) -> Result<PairResult, CpuError> + Sync,
     ) -> Result<Vec<PairResult>, BatchError<CpuError>> {
         let Execution::Parallel(pool) = &cpu.0 else {
             return Err(BatchError::Backend(CpuError::Workers(1)));
@@ -50,7 +53,7 @@ impl Trace {
                     .map(|pair| {
                         let worker = rayon::current_thread_index().unwrap();
                         let start_ns = start.elapsed().as_nanos();
-                        let result = score_on_worker(pair);
+                        let result = align(pair);
                         let finish_ns = start.elapsed().as_nanos();
                         let cost = match &result {
                             Ok(PairResult {
@@ -88,7 +91,7 @@ pub(crate) fn initial(
     start: Instant,
 ) -> Result<Vec<PairResult>, BatchError<CpuError>> {
     let mut score = |b: &Batch<'_>| match trace {
-        Some(t) => t.score(cpu, b, start),
+        Some(t) => t.score(cpu, b, start, score_on_worker),
         None => cpu.score(b),
     };
     if descending {
@@ -96,6 +99,21 @@ pub(crate) fn initial(
     } else {
         score(batch)
     }
+}
+
+pub(crate) fn excess_initial(
+    cpu: &mut CpuScorer,
+    batch: &Batch<'_>,
+    trace: Option<&Trace>,
+    start: Instant,
+) -> Result<Vec<PairResult>, BatchError<CpuError>> {
+    if let Some(t) = trace {
+        return t.score(cpu, batch, start, excess::score);
+    }
+    let Execution::Parallel(pool) = &cpu.0 else {
+        return Err(BatchError::Backend(CpuError::Workers(1)));
+    };
+    batch.score_with(|pairs| pool.install(|| pairs.par_iter().map(excess::score).collect()))
 }
 
 fn reordered(
@@ -130,9 +148,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ordered_trace_and_failures() {
+    fn excess_and_wfa2_share_a_pool_in_input_order() {
         let mut cpu = CpuScorer::new(4).unwrap();
         assert_eq!(workers(&cpu), 4);
+        let long = vec![b'A'; 6005];
+        let b = Batch::new(vec![
+            Pair::new(70, b"ACGT", &long).unwrap(),
+            Pair::new(1, b"", b"").unwrap(),
+            Pair::new(9, &long, b"ACGT").unwrap(),
+        ])
+        .unwrap();
+        assert_eq!(b.pairs.iter().filter(|p| excess_eligible(p)).count(), 2);
+        let trace = Trace::new(4);
+        for t in [None, Some(&trace)] {
+            assert_eq!(
+                excess_initial(&mut cpu, &b, t, Instant::now()).unwrap(),
+                cpu.score(&b).unwrap()
+            );
+        }
+        assert_eq!(trace.tasks().count(), 3);
+    }
+
+    #[test]
+    fn ordered_trace_and_failures() {
+        let mut cpu = CpuScorer::new(4).unwrap();
         let mut pairs = vec![
             Pair::new(82, b"", b"").unwrap(),
             Pair::new(701, b"T", b"ACGT").unwrap(),

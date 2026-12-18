@@ -7,6 +7,8 @@ use std::{cell::RefCell, error::Error, fmt, ptr::NonNull};
 
 #[cfg(any(test, feature = "gpu"))]
 pub(crate) mod diagnostic;
+#[cfg(any(test, feature = "gpu"))]
+mod excess;
 
 #[derive(Debug)]
 pub enum CpuError {

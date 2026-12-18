@@ -41,8 +41,13 @@ pub(super) fn execute(
     record_pipeline(&pipelines[0], header);
     println!("{header}");
     println!("{}", controls_run::telemetry("ordinary", "before"));
-    if let Mode::WorkOrder { diagnostic } = mode {
-        let result = adaptive::measure_work_order(
+    if let Mode::WorkOrder { diagnostic, excess } = mode {
+        let measure = if excess {
+            adaptive::measure_excess
+        } else {
+            adaptive::measure_work_order
+        };
+        let result = measure(
             diagnostic,
             &mut single,
             &mut recovery,

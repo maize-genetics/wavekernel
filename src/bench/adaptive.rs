@@ -5,7 +5,7 @@ mod schedule;
 pub use prescreen::certified_gap;
 use prescreen::{reuse, sparse};
 #[cfg(all(feature = "gpu", feature = "wfa2"))]
-pub use schedule::work_order::measure as measure_work_order;
+pub use schedule::work_order::{measure as measure_work_order, measure_excess};
 
 use super::{
     TRIALS, capacity, controls,
@@ -581,4 +581,26 @@ fn trials(
         records.push(diagnostic);
     }
     Ok(records)
+}
+
+#[cfg(all(test, feature = "wfa2"))]
+#[test]
+#[ignore = "requires the locked external mixed development TSV"]
+fn excess_development_parity() {
+    use crate::cpu::{
+        CpuScorer,
+        diagnostic::{excess_eligible, excess_initial},
+    };
+    let inputs = prescreen::inputs(false, "mixed").unwrap();
+    let (batch, _) = inputs.prepare().unwrap();
+    assert_eq!(
+        batch.pairs.iter().filter(|p| excess_eligible(p)).count(),
+        35
+    );
+    let truth = CpuScorer::new(1).unwrap().score(&batch).unwrap();
+    let mut pool = CpuScorer::new(4).unwrap();
+    assert_eq!(
+        excess_initial(&mut pool, &batch, None, Instant::now()).unwrap(),
+        truth
+    );
 }

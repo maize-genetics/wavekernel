@@ -28,7 +28,7 @@ enum Mode {
     SweetSpot { round: usize, full: bool },
     Structural { round: usize, large: bool },
     Preprocess { primary: bool, round: usize },
-    WorkOrder { diagnostic: bool },
+    WorkOrder { diagnostic: bool, excess: bool },
     Adaptive(Study),
 }
 
@@ -113,9 +113,12 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             "--length-matched" if mode.is_none() => {
                 mode = Some(Mode::Adaptive(Study::LengthMatched))
             }
-            flag @ ("--work-order" | "--work-order-trace") if mode.is_none() => {
+            flag @ ("--work-order" | "--work-order-trace" | "--excess" | "--excess-trace")
+                if mode.is_none() =>
+            {
                 mode = Some(Mode::WorkOrder {
-                    diagnostic: flag == "--work-order-trace",
+                    diagnostic: flag.ends_with("-trace"),
+                    excess: flag.starts_with("--excess"),
                 });
             }
             "--evaluation" if !evaluation => evaluation = true,
@@ -287,9 +290,13 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         header["engine_workers"]["preprocess"] = json!(config.workers);
         header["warmups"] = json!(2);
         header["encoding"] = json!(extension::Extension::TwoBit);
-    } else if let Mode::WorkOrder { diagnostic } = config.mode {
-        header["schema"] = json!("wavekernel-work-order-v1");
-        header["mode"] = json!("work_order");
+    } else if let Mode::WorkOrder { diagnostic, excess } = config.mode {
+        header["schema"] = json!(if excess {
+            "wavekernel-excess-v1"
+        } else {
+            "wavekernel-work-order-v1"
+        });
+        header["mode"] = json!(if excess { "excess" } else { "work_order" });
         header["diagnostic"] = json!(diagnostic);
         header["source"] = json!("maize_gaps_development_mixed");
         header["seed"] = Value::Null;

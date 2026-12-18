@@ -104,12 +104,9 @@ pub(super) fn reduce(pair: Pair<'_>) -> Reduction<'_> {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/common/mod.rs"]
-mod reference;
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reference;
 
     fn check_dp(a: &[u8], b: &[u8]) {
         let p = Pair::new(42, a, b).unwrap();

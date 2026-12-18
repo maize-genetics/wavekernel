@@ -17,6 +17,9 @@ pub mod gpu;
 pub mod panel;
 #[cfg(feature = "wfa2")]
 pub mod rank;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod reference;
 
 // The only scoring mode implemented by both WFA2 and the Metal shader.
 // Keep the length proof specific to global alignment with paid terminal gaps.

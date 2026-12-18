@@ -1019,7 +1019,13 @@ fn no_backends_means_unavailable_not_fake_timings() {
         }
         assert_eq!(rows[1]["type"], "unavailable");
     }
-    for mode in ["--work-order", "--work-order-trace", "--overlap"] {
+    for mode in [
+        "--work-order",
+        "--work-order-trace",
+        "--overlap",
+        "--excess",
+        "--excess-trace",
+    ] {
         let run = |options: &[&str]| {
             Command::new(env!("CARGO_BIN_EXE_wavekernel"))
                 .args(["bench", mode])
@@ -1048,7 +1054,12 @@ fn no_backends_means_unavailable_not_fake_timings() {
             assert_eq!(rows[0]["plan"].as_array().unwrap().len(), 12);
             assert_eq!(rows[0]["methods"].as_array().unwrap().len(), 7);
         } else {
-            assert_eq!(rows[0]["schema"], "wavekernel-work-order-v1");
+            let schema = if mode.starts_with("--excess") {
+                "wavekernel-excess-v1"
+            } else {
+                "wavekernel-work-order-v1"
+            };
+            assert_eq!(rows[0]["schema"], schema);
             assert_eq!(rows[0]["diagnostic"], mode.ends_with("-trace"));
             assert_eq!(rows[0]["workers"], serde_json::json!([4, 10]));
         }
