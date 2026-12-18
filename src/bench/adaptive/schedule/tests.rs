@@ -295,16 +295,53 @@ fn reused_queries_keep_order_through_bypass_and_recovery() {
     ] {
         let expected = partition(original, &b);
         let indexes = reuse::Indexes::build(&b, unique);
-        for (method, prepared) in [(cold, None), (warm, Some(&indexes))] {
-            let call =
-                score_with_indexes(method, &b, prepared, |_, sub| oracle(u32::MAX, sub), &mut {
-                    oracle
-                })
-                .unwrap();
+        for (method, prepared) in [(cold, Prepared::None), (warm, Prepared::Index(&indexes))] {
+            let call = score_prepared(method, &b, prepared, |_, sub| oracle(u32::MAX, sub), &mut {
+                oracle
+            })
+            .unwrap();
             assert_eq!(call.screen, expected.screen);
             assert_eq!(call.stages[0].indices, expected.gpu);
             assert_eq!((call.cpu_assigned, call.recovered), (1, 2));
             call.verify(&truth).unwrap();
+        }
+    }
+}
+
+#[test]
+fn sparse_routes_preserve_length_bypass_and_recovery_in_input_order() {
+    let rows = fixture(&[288, 289, 0, 300]);
+    let mut b = batch(&rows);
+    b.pairs.insert(2, Pair::new(11, b"", A).unwrap());
+    let oracle = |limit, sub: &Batch<'_>| {
+        let mut results = bounded(limit, sub)?;
+        for r in &mut results {
+            if r.id == 11 {
+                r.score = Score::Complete(385);
+            }
+        }
+        Ok(results)
+    };
+    let truth = oracle(u32::MAX, &b).unwrap();
+    let plans = offline(&b, &[288, 289, 385, 0, 300]);
+    for &method in crate::bench::adaptive::Study::SparseScreen.methods() {
+        if sparse::Screen::for_method(method).is_none() && !plans.contains_key(&method) {
+            continue;
+        }
+        let prepared = plans
+            .get(&method)
+            .map_or(Prepared::None, |v| Prepared::Offline(v));
+        let call = score_prepared(method, &b, prepared, |_, sub| oracle(u32::MAX, sub), &mut {
+            oracle
+        })
+        .unwrap();
+        call.verify(&truth).unwrap();
+        if method == Method::OracleMisses {
+            assert_eq!(call.stages[0].indices, [0, 3]);
+            assert_eq!(call.recovered, 0);
+        } else {
+            assert_eq!(call.stages[0].indices, [0, 1, 3, 4]);
+            assert_eq!(call.recovered, 2);
         }
     }
 }

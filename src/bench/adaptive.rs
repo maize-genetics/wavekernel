@@ -3,7 +3,7 @@ mod prescreen;
 mod schedule;
 
 pub use prescreen::certified_gap;
-use prescreen::reuse;
+use prescreen::{reuse, sparse};
 
 use super::{
     TRIALS, capacity, controls,
@@ -32,9 +32,11 @@ pub enum Study {
     LengthMatchedEvaluation,
     IndexReuse,
     IndexReuseEvaluation,
+    SparseScreen,
+    SparseScreenEvaluation,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Method {
     Single,
@@ -59,9 +61,24 @@ pub enum Method {
     ColdMasked,
     WarmUnmasked,
     WarmMasked,
+    ReplayUnmasked,
+    ReplayMasked,
+    OracleMisses,
+    Chain32,
+    Chain32Masked,
+    Containment32,
+    Containment32Masked,
+    Chain64,
+    Chain64Masked,
+    Containment64,
+    Containment64Masked,
 }
 
 impl Study {
+    pub fn sparse(self) -> bool {
+        matches!(self, Self::SparseScreen | Self::SparseScreenEvaluation)
+    }
+
     pub fn reuse(self) -> bool {
         matches!(self, Self::IndexReuse | Self::IndexReuseEvaluation)
     }
@@ -72,10 +89,13 @@ impl Study {
 
     fn gaps_split(self) -> Option<bool> {
         match self {
-            Self::Prescreen | Self::LengthMatched | Self::IndexReuse => Some(false),
+            Self::Prescreen | Self::LengthMatched | Self::IndexReuse | Self::SparseScreen => {
+                Some(false)
+            }
             Self::PrescreenEvaluation
             | Self::LengthMatchedEvaluation
-            | Self::IndexReuseEvaluation => Some(true),
+            | Self::IndexReuseEvaluation
+            | Self::SparseScreenEvaluation => Some(true),
             _ => None,
         }
     }
@@ -86,6 +106,23 @@ impl Study {
             Self::Progressive => &[Pool, Metal, Small, Restart],
             Self::Similarity => &[Single, Pool, Metal, LengthMetal, SketchMetal, SketchRoute],
             Self::Hybrid => &[Single, Pool, Metal, Sequential, Concurrent],
+            Self::SparseScreen | Self::SparseScreenEvaluation => &[
+                Single,
+                Pool,
+                LengthBypass,
+                SketchRoute,
+                ReplayUnmasked,
+                ReplayMasked,
+                OracleMisses,
+                Chain32,
+                Chain32Masked,
+                Containment32,
+                Containment32Masked,
+                Chain64,
+                Chain64Masked,
+                Containment64,
+                Containment64Masked,
+            ],
             Self::IndexReuse | Self::IndexReuseEvaluation => &[
                 Single,
                 Pool,
@@ -300,7 +337,7 @@ pub fn measure_hardware(
         |method, recovering, batch| {
             let cpu = match method {
                 Method::Single => &mut *single,
-                _ if study.reuse() => &mut *pool,
+                _ if study.reuse() || study.sparse() => &mut *pool,
                 Method::Sequential | Method::Concurrent => &mut *pool,
                 _ if recovering => &mut *recovery,
                 _ => &mut *pool,
@@ -329,11 +366,11 @@ pub fn measure(
     if study.matched() {
         return Err("matched study requires the exact hardware dispatch".into());
     }
-    trials(study, work, |method, batch, warm| {
-        schedule::score_with_indexes(
+    trials(study, work, |method, batch, prepared| {
+        schedule::score_prepared(
             method,
             batch,
-            warm,
+            prepared,
             |recovery, b| cpu(method, recovery, b),
             &mut gpu,
         )
@@ -343,11 +380,7 @@ pub fn measure(
 fn trials(
     study: Study,
     work: Work,
-    mut score: impl FnMut(
-        Method,
-        &Batch<'_>,
-        Option<&reuse::Indexes<'_>>,
-    ) -> Result<schedule::Call, String>,
+    mut score: impl FnMut(Method, &Batch<'_>, schedule::Prepared<'_>) -> Result<schedule::Call, String>,
 ) -> Result<Vec<Value>, String> {
     if let Work::Gaps { evaluation, .. } = work
         && study.gaps_split() != Some(evaluation)
@@ -356,7 +389,7 @@ fn trials(
     }
     let inputs = work.inputs()?;
     let (batch, checksum) = inputs.prepare()?;
-    let truth = score(Method::Single, &batch, None)?.results;
+    let truth = score(Method::Single, &batch, schedule::Prepared::None)?.results;
     let costs = truth
         .iter()
         .enumerate()
@@ -374,19 +407,28 @@ fn trials(
     if study.reuse() {
         reuse::verify(&batch)?;
     }
+    // Only these three offline diagnostics can see frozen decisions. The
+    // ordinary routes have no access to the WFA2 labels.
+    let offline = study.sparse().then(|| schedule::offline(&batch, &costs));
     let mut run = |method, count| {
         // Warm is a diagnostic with this exact batch pre-indexed. Never
         // retain an index across calls or charge it to a different arm.
-        let warm = match method {
+        use schedule::Prepared;
+        let warm;
+        let prepared = match method {
             Method::WarmMasked | Method::WarmUnmasked => {
-                Some(reuse::Indexes::build(&batch, method == Method::WarmMasked))
+                warm = reuse::Indexes::build(&batch, method == Method::WarmMasked);
+                Prepared::Index(&warm)
             }
-            _ => None,
+            Method::ReplayUnmasked | Method::ReplayMasked | Method::OracleMisses => {
+                Prepared::Offline(&offline.as_ref().unwrap()[&method])
+            }
+            _ => Prepared::None,
         };
         let mut calls = Vec::with_capacity(count);
         let start = Instant::now();
         for _ in 0..count {
-            calls.push(score(method, &batch, warm.as_ref())?);
+            calls.push(score(method, &batch, prepared)?);
         }
         let elapsed_ns = start.elapsed().as_nanos();
         for call in &calls {
@@ -419,7 +461,7 @@ fn trials(
         && matches!(work, Work::Gaps { .. })
     {
         let mut diagnostic = prescreen::diagnostic(&batch, &costs, |b| {
-            Ok(score(Method::Single, b, None)?.results)
+            Ok(score(Method::Single, b, schedule::Prepared::None)?.results)
         })?;
         diagnostic["checksum"] = json!(checksum);
         records.push(diagnostic);

@@ -1,4 +1,6 @@
-use super::{MAX_BASES, MAX_PAIRS, Method, PROGRESSION, Scores, capacity, prescreen, reuse};
+use super::{
+    MAX_BASES, MAX_PAIRS, Method, PROGRESSION, Scores, capacity, prescreen, reuse, sparse,
+};
 use crate::{Batch, Pair, PairResult, Score};
 use serde::Serialize;
 use std::time::Instant;
@@ -33,11 +35,26 @@ struct Partition {
     gpu: Vec<usize>,
     sizes: [usize; 4],
     screen: Option<prescreen::Stats>,
+    sparse: Option<sparse::Profile>,
     certified: Vec<(usize, u32)>,
 }
 
 fn partition(method: Method, batch: &Batch<'_>) -> Partition {
     let mut plan = Partition::default();
+    if let Some(screen) = sparse::Screen::for_method(method) {
+        let mut profile = sparse::Profile::default();
+        for (i, pair) in batch.pairs.iter().enumerate() {
+            if crate::GLOBAL.exceeds_limit(pair, capacity::CONTROL)
+                || screen.route_cpu(pair, &mut profile)
+            {
+                plan.cpu.push(i);
+            } else {
+                plan.gpu.push(i);
+            }
+        }
+        plan.sparse = Some(profile);
+        return plan;
+    }
     match method {
         Method::Sequential | Method::Concurrent => {
             let mid = batch.pairs.len().div_ceil(2);
@@ -98,6 +115,37 @@ fn partition(method: Method, batch: &Batch<'_>) -> Partition {
     plan
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Prepared<'a> {
+    None,
+    Index(&'a reuse::Indexes<'a>),
+    Offline(&'a [bool]),
+}
+
+// Diagnostic controls only: remove the scan, not partitioning, copying,
+// scoring or restoration. Never use a label as an output score.
+pub(super) fn offline(
+    batch: &Batch<'_>,
+    costs: &[u32],
+) -> std::collections::HashMap<Method, Vec<bool>> {
+    let frozen = |method| {
+        let mut cpu = vec![false; batch.pairs.len()];
+        for i in partition(method, batch).cpu {
+            cpu[i] = true;
+        }
+        cpu
+    };
+    [
+        (Method::ReplayUnmasked, frozen(Method::Unmasked)),
+        (Method::ReplayMasked, frozen(Method::Masked)),
+        (
+            Method::OracleMisses,
+            costs.iter().map(|&c| c > capacity::CONTROL).collect(),
+        ),
+    ]
+    .into()
+}
+
 #[derive(Serialize)]
 struct Stage {
     limit: u32,
@@ -119,6 +167,8 @@ pub(super) struct Call {
     gpu_completed: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     screen: Option<prescreen::Stats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sparse: Option<sparse::Profile>,
     #[serde(skip_serializing_if = "Option::is_none")]
     index: Option<reuse::Profile>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -284,7 +334,7 @@ fn score(
     cpu: impl FnMut(bool, &Batch<'_>) -> Scores,
     gpu: &mut (impl FnMut(u32, &Batch<'_>) -> Scores + Send),
 ) -> Result<Call, String> {
-    score_with_indexes(method, batch, None, cpu, gpu)
+    score_prepared(method, batch, Prepared::None, cpu, gpu)
 }
 
 fn indexed_partition(
@@ -316,10 +366,10 @@ fn indexed_partition(
     (plan, profile)
 }
 
-pub(super) fn score_with_indexes(
+pub(super) fn score_prepared(
     method: Method,
     batch: &Batch<'_>,
-    warm: Option<&reuse::Indexes<'_>>,
+    prepared: Prepared<'_>,
     mut cpu: impl FnMut(bool, &Batch<'_>) -> Scores,
     gpu: &mut (impl FnMut(u32, &Batch<'_>) -> Scores + Send),
 ) -> Result<Call, String> {
@@ -343,8 +393,29 @@ pub(super) fn score_with_indexes(
     };
     let grouping = Instant::now();
     let (plan, index) = match method {
+        Method::ReplayUnmasked | Method::ReplayMasked | Method::OracleMisses => {
+            let Prepared::Offline(cpu) = prepared else {
+                return Err("missing offline decisions".into());
+            };
+            if cpu.len() != n {
+                return Err("wrong offline decision count".into());
+            }
+            let mut plan = Partition::default();
+            for (i, &on_cpu) in cpu.iter().enumerate() {
+                if on_cpu {
+                    plan.cpu.push(i);
+                } else {
+                    plan.gpu.push(i);
+                }
+            }
+            (plan, None)
+        }
         Method::ColdMasked | Method::ColdUnmasked | Method::WarmMasked | Method::WarmUnmasked => {
             let unique = matches!(method, Method::ColdMasked | Method::WarmMasked);
+            let warm = match prepared {
+                Prepared::Index(indexes) => Some(indexes),
+                _ => None,
+            };
             let (plan, profile) = indexed_partition(batch, unique, warm);
             (plan, Some(profile))
         }
@@ -355,14 +426,16 @@ pub(super) fn score_with_indexes(
         gpu: mut pending,
         sizes,
         screen,
+        sparse,
         certified,
     } = plan;
-    let indexed = index.is_some();
+    let custom = index.is_some() || sparse.is_some() || matches!(prepared, Prepared::Offline(_));
     let mut call = Call {
         cpu_assigned: assigned.len() + certified.len(),
         gpu_assigned: pending.len(),
         buckets: sizes,
         screen,
+        sparse,
         index,
         certified,
         grouping_ns: grouping.elapsed().as_nanos(),
@@ -381,7 +454,7 @@ pub(super) fn score_with_indexes(
         call.results[i].score = Score::Complete(cost);
     }
     let left = subset(batch, &assigned);
-    let reordered = (indexed
+    let reordered = (custom
         || matches!(
             method,
             Method::LengthMetal

@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashMap, fs, time::Instant};
 
 pub(super) mod reuse;
+pub(super) mod sparse;
 
 pub(super) const CELLS: &[&str] = &[
     "gap_50_287",
