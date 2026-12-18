@@ -33,6 +33,7 @@ pub enum Study {
     PrescreenEvaluation,
     LengthMatched,
     LengthMatchedEvaluation,
+    ExcessEvaluation,
     IndexReuse,
     IndexReuseEvaluation,
     SparseScreen,
@@ -63,6 +64,10 @@ pub enum Method {
     Pool4,
     Metal4,
     LengthBypass4,
+    ExcessPool4,
+    ExcessBypass4,
+    ExcessPool,
+    ExcessBypass,
     ColdUnmasked,
     ColdMasked,
     WarmUnmasked,
@@ -127,7 +132,10 @@ impl Study {
     }
 
     pub fn matched(self) -> bool {
-        matches!(self, Self::LengthMatched | Self::LengthMatchedEvaluation)
+        matches!(
+            self,
+            Self::LengthMatched | Self::LengthMatchedEvaluation | Self::ExcessEvaluation
+        )
     }
 
     pub fn shared_recovery(self) -> bool {
@@ -143,6 +151,7 @@ impl Study {
             | Self::SelectiveScreen => Some(false),
             Self::PrescreenEvaluation
             | Self::LengthMatchedEvaluation
+            | Self::ExcessEvaluation
             | Self::IndexReuseEvaluation
             | Self::SparseScreenEvaluation
             | Self::SelectiveScreenEvaluation => Some(true),
@@ -215,6 +224,19 @@ impl Study {
                 WarmUnmasked,
                 WarmMasked,
             ],
+            Self::ExcessEvaluation => &[
+                Single,
+                Pool4,
+                Metal4,
+                LengthBypass4,
+                ExcessPool4,
+                ExcessBypass4,
+                Pool,
+                Metal,
+                LengthBypass,
+                ExcessPool,
+                ExcessBypass,
+            ],
             Self::LengthMatched | Self::LengthMatchedEvaluation => &[
                 Single,
                 Pool4,
@@ -265,6 +287,12 @@ pub enum Work {
 }
 
 pub fn plan(study: Study) -> Vec<Work> {
+    if study == Study::ExcessEvaluation {
+        return vec![Work::Gaps {
+            evaluation: true,
+            cell: "mixed",
+        }];
+    }
     if let Some(evaluation) = study.gaps_split() {
         let mut plan: Vec<_> = prescreen::CELLS
             .iter()
@@ -425,6 +453,11 @@ pub fn measure_hardware(
     pipelines: &mut [crate::gpu::GpuScorer],
 ) -> Result<Vec<Value>, String> {
     if study.matched() {
+        if study == Study::ExcessEvaluation
+            && [&*single, &*recovery, &*pool].map(crate::cpu::diagnostic::workers) != [1, 4, 10]
+        {
+            return Err("expected inline, four and ten workers".into());
+        }
         let gpu = pipelines
             .iter_mut()
             .find(|p| p.score_limit() == capacity::CONTROL)
@@ -432,7 +465,11 @@ pub fn measure_hardware(
         return trials(study, work, |method, batch, _| {
             let workers = match method {
                 Method::Single => &mut *single,
-                Method::Pool4 | Method::Metal4 | Method::LengthBypass4 => &mut *recovery,
+                Method::Pool4
+                | Method::Metal4
+                | Method::LengthBypass4
+                | Method::ExcessPool4
+                | Method::ExcessBypass4 => &mut *recovery,
                 _ => &mut *pool,
             };
             schedule::matched(method, batch, workers, gpu)
@@ -489,6 +526,17 @@ fn trials(
     work: Work,
     mut score: impl FnMut(Method, &Batch<'_>, schedule::Prepared<'_>) -> Result<schedule::Call, String>,
 ) -> Result<Vec<Value>, String> {
+    if study == Study::ExcessEvaluation
+        && !matches!(
+            work,
+            Work::Gaps {
+                evaluation: true,
+                cell: "mixed"
+            }
+        )
+    {
+        return Err("excess regression requires the mixed evaluation panel".into());
+    }
     if let Work::Gaps { evaluation, cell } = work
         && study.gaps_split() != Some(evaluation)
         && !(study == Study::Overlap && !evaluation && cell == "mixed")
@@ -512,6 +560,16 @@ fn trials(
     let mut records = vec![json!({
         "type":"workload", "work":work, "checksum":checksum, "optimal_costs":costs
     })];
+    #[cfg(all(feature = "gpu", feature = "wfa2"))]
+    if study == Study::ExcessEvaluation {
+        let target: Vec<_> = batch
+            .pairs
+            .iter()
+            .filter(|p| crate::cpu::diagnostic::excess_eligible(p))
+            .map(|p| p.id())
+            .collect();
+        records[0]["target"] = json!(target);
+    }
     if study.reuse() {
         reuse::verify(&batch)?;
     }
@@ -540,7 +598,7 @@ fn trials(
         let elapsed_ns = start.elapsed().as_nanos();
         for call in &calls {
             call.verify(&truth)?;
-            if study == Study::Overlap {
+            if matches!(study, Study::Overlap | Study::ExcessEvaluation) {
                 call.verify_partition(method, &batch)?;
             }
         }
@@ -565,8 +623,11 @@ fn trials(
                 "type":"trial", "checksum":checksum, "method":method, "trial":trial,
                 "position":position, "elapsed_ns":elapsed_ns, "calls":calls
             });
-            if study == Study::Overlap {
+            if matches!(study, Study::Overlap | Study::ExcessEvaluation) {
                 row["verified"] = json!(true);
+            }
+            if study == Study::ExcessEvaluation {
+                row["raw_miss_ids"] = json!(calls[0].raw_miss_ids());
             }
             records.push(row);
         }

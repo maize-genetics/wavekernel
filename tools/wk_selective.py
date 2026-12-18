@@ -97,27 +97,7 @@ def report(run, *, paired=False):
 
 
 def series_stability(runs, stability):
-    check(len(runs) == 2 and len(stability) == 3, "need two evaluations and three WK21 controls")
-    headers = [run[0] for run in [*runs, *stability]]
-    h = headers[0]
-    check(h["mode"] == "selective_screen_evaluation" and h["rested"] is True,
-          "need rested selective evaluations")
-    check(all(c["mode"] == "metal_variance" for c in headers[2:]), "expected WK21 controls")
-    check(len({c["session"] for c in headers}) == 5 and all(c["session"] > 0 for c in headers),
-          "duplicate or invalid session")
-
-    def config(header):
-        return {k: v for k, v in header.items() if k not in ("session", "cold_ns")}
-
-    check(config(h) == config(headers[1]), "mixed evaluation configurations")
-    shared = ("binary_sha256", "host_label", "chip", "adapter", "backend", "os",
-              "memory_bytes", "build", "versions")
-    check(all(c[k] == h[k] for c in headers[2:] for k in shared), "WK21 host/build mismatch")
-    states = controls.report(stability)["stability"]
-    power = {(r.get("power_source"), r.get("power_settings")) for run in [*runs, *stability]
-             for r in run if r["type"] == "telemetry"}
-    return (len(power) == 1 and all(next(iter(power))),
-            bool(states) and set(states.values()) <= {"pool", controls.BASELINE})
+    return controls.series_stability(runs, stability, "selective_screen_evaluation")
 
 
 def paired_rows(first, second, stable_power, stable_controls):

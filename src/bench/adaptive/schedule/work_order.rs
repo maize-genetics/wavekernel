@@ -1,4 +1,4 @@
-//! Development-only comparison. Never schedule from an oracle or a saved timing.
+//! Development comparisons and the frozen P1C call used in regression.
 use super::*;
 use crate::{
     bench::TRIALS,
@@ -92,6 +92,20 @@ fn run(
             ..Call::default()
         })
     }
+}
+
+pub(super) fn excess_call(
+    bypass: bool,
+    batch: &Batch<'_>,
+    cpu: &mut CpuScorer,
+    gpu: &mut GpuScorer,
+) -> Result<Call, String> {
+    let arm = Arm {
+        bypass,
+        comparison: Comparison::Excess(true),
+        traced: false,
+    };
+    run(arm, batch, cpu, gpu, None, Instant::now())
 }
 
 /// In the diagnostic launch, pair traced and plain calls for the same 118 jobs
@@ -238,14 +252,7 @@ fn trials(
                 };
                 call.verify(truth)?;
                 if trial.is_some() {
-                    let misses: Vec<_> = call
-                        .stages
-                        .iter()
-                        .flat_map(|stage| &stage.raw)
-                        .filter(|r| r.score == Score::OverLimit)
-                        .map(|r| r.id)
-                        .collect();
-                    row["raw_miss_ids"] = json!(misses);
+                    row["raw_miss_ids"] = json!(call.raw_miss_ids());
                     row["elapsed_ns"] = json!(elapsed);
                     row["call"] = json!(call);
                     row["verified"] = json!(true);

@@ -137,6 +137,14 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
         (Mode::Adaptive(Study::LengthMatched), true, true) => {
             Mode::Adaptive(Study::LengthMatchedEvaluation)
         }
+        (
+            Mode::WorkOrder {
+                diagnostic: false,
+                excess: true,
+            },
+            true,
+            true,
+        ) => Mode::Adaptive(Study::ExcessEvaluation),
         (Mode::Adaptive(Study::IndexReuse), true, true) => {
             Mode::Adaptive(Study::IndexReuseEvaluation)
         }
@@ -324,6 +332,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
             Study::IndexReuse | Study::Overlap => "maize_gaps_and_wk24_development_and_synthetic",
             Study::PrescreenEvaluation
             | Study::LengthMatchedEvaluation
+            | Study::ExcessEvaluation
             | Study::IndexReuseEvaluation
             | Study::SparseScreenEvaluation
             | Study::SelectiveScreenEvaluation => "maize_gaps_evaluation",
@@ -343,6 +352,12 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
                 "single":1, "pool4":four, "metal4":four, "length_bypass4":four,
                 "pool":ten, "metal":ten, "length_bypass":ten
             });
+            if study == Study::ExcessEvaluation {
+                header["engine_workers"]["excess_pool4"] = json!(four);
+                header["engine_workers"]["excess_bypass4"] = json!(four);
+                header["engine_workers"]["excess_pool"] = json!(ten);
+                header["engine_workers"]["excess_bypass"] = json!(ten);
+            }
         }
         if study.shared_recovery() {
             header["engine_workers"]["metal_recovery"] = json!(config.workers);

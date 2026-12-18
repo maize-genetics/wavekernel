@@ -225,27 +225,42 @@ pub(super) struct Call {
 }
 
 impl Call {
+    pub(super) fn raw_miss_ids(&self) -> Vec<u32> {
+        self.stages
+            .iter()
+            .flat_map(|stage| &stage.raw)
+            .filter(|r| r.score == Score::OverLimit)
+            .map(|r| r.id)
+            .collect()
+    }
+
     // Outside timing, check the actual submitted positions, not just totals.
     pub(super) fn verify_partition(&self, method: Method, batch: &Batch<'_>) -> Result<(), String> {
         let submitted = match self.stages.as_slice() {
             [] => &[][..],
             [stage] if stage.limit == capacity::CONTROL => stage.indices.as_slice(),
-            _ => return Err("unexpected overlap stages".into()),
+            _ => return Err("unexpected dispatch stages".into()),
         };
         let expected = batch.pairs.iter().enumerate().filter_map(|(i, p)| {
             let gpu = match method {
-                Method::Single | Method::Pool => false,
-                Method::Metal => true,
+                Method::Single
+                | Method::Pool
+                | Method::Pool4
+                | Method::ExcessPool
+                | Method::ExcessPool4 => false,
+                Method::Metal | Method::Metal4 => true,
                 Method::Sequential | Method::Concurrent => i >= batch.pairs.len().div_ceil(2),
-                Method::LengthBypass | Method::LengthConcurrent => {
-                    !crate::GLOBAL.exceeds_limit(p, capacity::CONTROL)
-                }
+                Method::LengthBypass
+                | Method::LengthBypass4
+                | Method::LengthConcurrent
+                | Method::ExcessBypass
+                | Method::ExcessBypass4 => !crate::GLOBAL.exceeds_limit(p, capacity::CONTROL),
                 _ => unreachable!(),
             };
             gpu.then_some(i)
         });
         if submitted.len() != self.gpu_assigned || !expected.eq(submitted.iter().copied()) {
-            return Err("unexpected overlap partition".into());
+            return Err("unexpected dispatch partition".into());
         }
         Ok(())
     }
@@ -265,7 +280,10 @@ impl Call {
         }
         let mut pending = self.gpu_assigned;
         for stage in &self.stages {
-            if stage.submitted != pending {
+            if stage.submitted != pending
+                || stage.indices.len() != pending
+                || stage.raw.len() != pending
+            {
                 return Err("stage count mismatch".into());
             }
             for (&i, r) in stage.indices.iter().zip(&stage.raw) {
@@ -348,6 +366,13 @@ pub(super) fn matched(
     cpu: &mut crate::cpu::CpuScorer,
     gpu: &mut crate::gpu::GpuScorer,
 ) -> Result<Call, String> {
+    if matches!(
+        method,
+        Method::ExcessPool | Method::ExcessPool4 | Method::ExcessBypass | Method::ExcessBypass4
+    ) {
+        let bypass = matches!(method, Method::ExcessBypass | Method::ExcessBypass4);
+        return work_order::excess_call(bypass, batch, cpu, gpu);
+    }
     if matches!(method, Method::Single | Method::Pool | Method::Pool4) {
         return score(
             Method::Pool,

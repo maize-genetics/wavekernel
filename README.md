@@ -187,3 +187,8 @@ Metal statuses on every pair. The [worker-matched comparison](docs/handoffs/leng
 (`bench --length-matched`) uses the same four or ten workers for bypass
 and recovery in each comparison.
 
+The [WK29 regression](docs/handoffs/WK29.md) compares the frozen
+[excess-cost scorer](docs/handoffs/excess-wavefront.md) against the same
+controls on published mixed pairs. Replay the unrested pilot with
+`python3 -B tools/test_wk_excess.py`. Independent confirmation is pending.
+

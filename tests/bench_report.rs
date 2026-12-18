@@ -1035,10 +1035,26 @@ fn no_backends_means_unavailable_not_fake_timings() {
         };
         for invalid in [
             &[][..],
-            &["--parity-verified", "--evaluation"],
+            &["--evaluation"],
             &["--parity-verified", "--workers", "2"],
         ] {
             assert_eq!(run(invalid).status.code(), Some(2));
+        }
+        let evaluation = run(&["--parity-verified", "--evaluation"]);
+        if mode == "--excess" {
+            assert_eq!(evaluation.status.code(), Some(1));
+            let text = String::from_utf8(evaluation.stdout).unwrap();
+            let h: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+            assert_eq!(h["mode"], "excess_evaluation");
+            assert_eq!(
+                h["plan"],
+                serde_json::json!([{"gaps":{"evaluation":true,"cell":"mixed"}}])
+            );
+            assert_eq!(h["methods"].as_array().unwrap().len(), 11);
+            assert_eq!(h["engine_workers"]["excess_bypass4"], 4);
+            assert_eq!(h["engine_workers"]["excess_pool"], 10);
+        } else {
+            assert_eq!(evaluation.status.code(), Some(2));
         }
         let output = run(&["--parity-verified"]);
         assert!(!output.status.success());
