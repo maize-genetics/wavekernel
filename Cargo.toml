@@ -60,6 +60,10 @@ name = "wk_gap_range"
 required-features = ["wfa2"]
 
 [[example]]
+name = "wk_long"
+required-features = ["wfa2"]
+
+[[example]]
 name = "cpu_policy"
 required-features = ["wfa2"]
 

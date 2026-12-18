@@ -4,7 +4,7 @@ mod development;
 
 use common::{cost, fixtures};
 use wavekernel::cpu::{CpuError, CpuPolicy, CpuScorer};
-use wavekernel::{Batch, Pair, PairResult, Score, minimum_ids, rank::Ranker};
+use wavekernel::{Batch, InputError, Pair, PairResult, Score, Side, minimum_ids, rank::Ranker};
 
 #[test]
 fn hand_scores_in_input_order() {
@@ -70,6 +70,67 @@ fn reusable_workers_agree_with_independent_dp() {
         assert_eq!(scores[1].score, Score::Complete(0));
         assert!(cpu.score(&Batch::new(vec![]).unwrap()).unwrap().is_empty());
         assert_eq!(cpu.score(&batch).unwrap(), expected);
+    }
+}
+
+#[test]
+fn long_offsets_and_terminal_gaps_survive_worker_reuse() {
+    let a = b"ACGT".repeat(25_000);
+    let mut edited = a.clone();
+    for i in [65_535, 65_536, 99_999] {
+        edited[i] = if a[i] == b'A' { b'C' } else { b'A' };
+    }
+    let gap = [&a[..70_000], &a[70_289..]].concat();
+    let mut bad = a.clone();
+    bad[99_999] = b'N';
+    assert_eq!(
+        Pair::new(42, &a, &bad),
+        Err(InputError::InvalidBase {
+            id: 42,
+            side: Side::Candidate,
+            offset: 99_999,
+            byte: b'N',
+        })
+    );
+    let sample = Pair::new(9, &a, &gap).unwrap();
+    assert!(matches!(
+        Batch::new(vec![sample, sample]),
+        Err(InputError::DuplicateId(9))
+    ));
+
+    // Three mismatches cannot be improved by an opposing pair of gaps (>=4).
+    // For a single gap the length lower bound meets the planted upper bound.
+    let cases: &[(&[u8], &[u8], u32)] = &[
+        (&a, &a, 0),
+        (b"", b"G", cost(b"", b"G")),
+        (&a, &edited, 3),
+        (&a, &gap, 290),
+        (b"GTTAC", b"GAC", cost(b"GTTAC", b"GAC")),
+        (&a, &a[287..], 288),
+        (&a, &a[..99_999], 2),
+        (b"", b"", 0),
+        (&a, &gap, 290),
+    ];
+    for workers in [1, 4, 10] {
+        let mut cpu = CpuScorer::new(workers).unwrap();
+        for swapped in [false, true, false] {
+            let mut pairs = Vec::new();
+            let mut expected = Vec::new();
+            for (i, &(x, y, value)) in cases.iter().enumerate() {
+                let id = u32::MAX - i as u32;
+                let (x, y) = if swapped { (y, x) } else { (x, y) };
+                pairs.push(Pair::new(id, x, y).unwrap());
+                expected.push(PairResult {
+                    id,
+                    score: Score::Complete(value),
+                });
+            }
+            if swapped {
+                pairs.rotate_left(3);
+                expected.rotate_left(3);
+            }
+            assert_eq!(cpu.score(&Batch::new(pairs).unwrap()).unwrap(), expected);
+        }
     }
 }
 
