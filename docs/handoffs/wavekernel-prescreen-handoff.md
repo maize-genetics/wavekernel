@@ -79,6 +79,10 @@ Run P5 on the CPU first. Proceed here if profiling identifies a dominant operati
 
 ## P5 • Screen selectively
 
+**Status:** The [development pilot and regression instructions](selective-screen.md)
+cover `bench --selective-screen`. The pilot favors length alone on bounded
+Metal. The rested two-launch regression is still pending.
+
 **Question** Can we avoid chaining most of the 1,920 eligible pairs while retaining the benefit on complex windows?
 
 1. Apply length bypass first. Use the cheapest promising P3 signal on remaining pairs. Route likely easy pairs to GPU and likely over-limit pairs to exact CPU scoring. Reserve chaining for uncertain pairs with sufficient anchor evidence. Fall back to the length decision on overflow or weak evidence.

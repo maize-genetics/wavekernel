@@ -52,6 +52,16 @@ input checksums, oracle costs and timings. Zero discrepancies across
 1,800 timed calls and 360 warmups. No rested controls, regression launches,
 WK29 confirmation scoring or GPU screening measurements.
 
+**Development repeat at `8f6f614`.** Same release binary and M5, again
+unrested on battery. All 180 workload/method rows reproduced the routing
+counts. Mixed medians were 430.95 ms for the pool, 440.08 for length,
+454.01 for sketch and 475.01 for unmasked 10%. On balanced complex
+windows, unmasked 25% caught 32/60 misses but took 27.00 ms versus 24.91
+for length. No live or offline screen cleared 8/10 against length in any
+eligible cell. Peak RSS was 100,253,696 bytes. Local outputs (outside Git):
+`runs/p5-8f6f614-dev.jsonl`, `runs/p5-8f6f614-dev.tsv` and
+`runs/p5-8f6f614-dev.log`. Neither pilot counts toward the rested series.
+
 ## What the pilot tests
 
 The [P3](sparse-screen.md) 1/64 containment scan spent 35.51 of 39.24 ms
@@ -145,13 +155,23 @@ WK_RESTED=1 /usr/bin/time -l "$exe" bench --selective-screen --evaluation --pari
 
 ```sh
 python3 -B tools/wk_controls.py runs/selective-ac-{a,b,c}.jsonl
-python3 -B tools/wk_selective.py runs/selective-eval-a.jsonl > runs/selective-eval-a.tsv
-python3 -B tools/wk_selective.py runs/selective-eval-b.jsonl > runs/selective-eval-b.tsv
+python3 -B tools/wk_selective.py runs/selective-eval-{a,b}.jsonl \
+  --stability runs/selective-ac-{a,b,c}.jsonl > runs/selective-regression.tsv
 ```
 
+The paired TSV keeps each launch's measurements and repeats the joint
+decision on both rows. The replay checks for five distinct rested sessions,
+matching host and release binary, the locked evaluation workloads and
+consistent routing counts. Missing or changed power settings and unstable
+WK21 controls leave the gates `untested`. A single file still produces
+diagnostic metrics only.
+
 Two warmups, ten trials, rotating every two and reversing odd trials.
-Require stable controls and paired baseline/candidate >1.05 in at least
-8/10 trials in **each** regression launch versus length, and for masking
-also versus the matching unmasked route. A GPU claim additionally needs
-real completions and wins against both CPU controls. Published chr5–6
-loci are regression only. A new policy needs independent confirmation.
+`screen_gate` requires paired baseline/candidate >1.05 in at least 8/10
+trials in **each** launch versus length, and for masking also versus the
+matching unmasked route. `sketch_wins` separately compares each selective
+arm with sketch alone to isolate the value of adding chaining. No credit
+for offline diagnostics, all-bypass cells or chain arms that chained zero
+pairs. `gpu_gate` tests length and passing screens against both CPU
+controls using the same rule, only with real Metal completions. Published
+chr5–6 loci are regression only. A new policy needs independent confirmation.

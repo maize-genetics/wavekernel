@@ -1,9 +1,10 @@
-"""P5 CPU routing and P4 dispatch budget. Audit one launch, never declare a win."""
+"""Audit a P5 pilot or compare two rested regressions with three WK21 controls."""
 import argparse
 import sys
 from pathlib import Path
 from statistics import median
 
+import wk_controls as controls
 import wk_sparse as sparse
 from wk_controls import check, load
 from wk_reuse import write_metrics
@@ -64,7 +65,7 @@ def selective_profile(row, calls, sketch, sketch_counts):
     row.update({k: median(c["selective"][k] for c in calls) for k in TIMERS})
 
 
-def report(run):
+def report(run, *, paired=False):
     output = []
     cells = sparse.launch_cells(run, "selective_screen", METHODS, OFFLINE, BASE + FULL)
     for cell, sizes, arms, calls, reference, key, trials in cells:
@@ -79,6 +80,8 @@ def report(run):
         for method, row in rows.items():
             if method in BUDGETS:
                 selective_profile(row, calls[method], rows["length_sketch"], counts)
+                if paired and BUDGETS[method]:
+                    row["sketch_wins"] = arms[method]["vs"]["length_sketch"]["wins"]
             if method in FULL:
                 s = arms[method]["screen"]
                 row.update(chained=s["screened"], chain_weak=s["weak"], capped=s["capped"],
@@ -93,8 +96,70 @@ def report(run):
     return output
 
 
+def series_stability(runs, stability):
+    check(len(runs) == 2 and len(stability) == 3, "need two evaluations and three WK21 controls")
+    headers = [run[0] for run in [*runs, *stability]]
+    h = headers[0]
+    check(h["mode"] == "selective_screen_evaluation" and h["rested"] is True,
+          "need rested selective evaluations")
+    check(all(c["mode"] == "metal_variance" for c in headers[2:]), "expected WK21 controls")
+    check(len({c["session"] for c in headers}) == 5 and all(c["session"] > 0 for c in headers),
+          "duplicate or invalid session")
+
+    def config(header):
+        return {k: v for k, v in header.items() if k not in ("session", "cold_ns")}
+
+    check(config(h) == config(headers[1]), "mixed evaluation configurations")
+    shared = ("binary_sha256", "host_label", "chip", "adapter", "backend", "os",
+              "memory_bytes", "build", "versions")
+    check(all(c[k] == h[k] for c in headers[2:] for k in shared), "WK21 host/build mismatch")
+    states = controls.report(stability)["stability"]
+    power = {(r.get("power_source"), r.get("power_settings")) for run in [*runs, *stability]
+             for r in run if r["type"] == "telemetry"}
+    return (len(power) == 1 and all(next(iter(power))),
+            bool(states) and set(states.values()) <= {"pool", controls.BASELINE})
+
+
+def paired_rows(first, second, stable_power, stable_controls):
+    """Keep both sets of timings; never pool the two sets of ten wins."""
+    check(len(first) == len(second), "incomplete comparison")
+    counts = ("cell", "method", "eligible", "gpu_completed", "recovered", "sketch_weak",
+              "sketch_cpu", "easy", "uncertain", "chained", "chain_weak", "capped")
+    output = []
+    for a, b in zip(first, second):
+        check(all(a.get(k) == b.get(k) for k in counts), "routing changed between evaluations")
+        method = a["method"]
+        screen = gpu = "untested"
+        if stable_power and stable_controls and a["eligible"] and method not in OFFLINE:
+            if method == "length_sketch" or a.get("chained"):
+                targets = ["length_wins"]
+                if method == "masked" or method.endswith("_masked"):
+                    targets.append("unmasked_wins")
+                screen = "pass" if all(r[k] >= 8 for r in (a, b) for k in targets) else "fail"
+            if a["gpu_completed"] and (method == "length_bypass" or screen == "pass"):
+                gpu = "pass" if all(min(r["pool_wins"], r["single_wins"]) >= 8
+                                    for r in (a, b)) else "fail"
+        for launch, row in zip("ab", (a, b)):
+            output.append(dict(launch=launch, **row, stable_power=stable_power,
+                               stable_controls=stable_controls, screen_gate=screen, gpu_gate=gpu))
+    return output
+
+
+def regression(runs, stability):
+    power, controls_ok = series_stability(runs, stability)
+    return paired_rows(report(runs[0], paired=True), report(runs[1], paired=True),
+                       power, controls_ok)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("launch", type=Path)
+    parser.add_argument("launch", type=Path, nargs="+")
+    parser.add_argument("--stability", type=Path, nargs=3)
     args = parser.parse_args()
-    write_metrics(report(load(args.launch)), sys.stdout)
+    if len(args.launch) == 1 and not args.stability:
+        rows = report(load(args.launch[0]))
+    elif len(args.launch) == 2 and args.stability:
+        rows = regression(list(map(load, args.launch)), list(map(load, args.stability)))
+    else:
+        parser.error("provide one launch or two evaluations with --stability A B C")
+    write_metrics(rows, sys.stdout)
