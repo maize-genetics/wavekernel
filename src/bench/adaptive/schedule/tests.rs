@@ -533,6 +533,47 @@ fn length_overlap_preserves_skewed_partitions_and_joins_before_recovery() {
 }
 
 #[test]
+#[cfg(all(feature = "gpu", feature = "wfa2"))]
+fn excess_overlap_keeps_positions_and_recovers_only_raw_misses() {
+    use crate::{bench::extension::Extension, cpu::CpuScorer, gpu::GpuScorer};
+    let mut gpu = GpuScorer::with_extension_limit(Extension::TwoBit, 288).unwrap();
+    let mut pool = CpuScorer::new(10).unwrap();
+    let long = [b'A'; 6002];
+    let frozen = Pair::new(71, b"A", &long).unwrap();
+    let added = Pair::new(3, &long[..2001], b"A").unwrap();
+    let edge = Pair::new(0, &A[..287], b"").unwrap();
+    let miss = Pair::new(81, A, &[b'T'; 384]).unwrap();
+    for pairs in [
+        vec![edge],
+        vec![added, frozen],
+        vec![miss, added, edge, frozen],
+        vec![miss, frozen, added],
+    ] {
+        let b = Batch::new(pairs).unwrap();
+        let truth = CpuScorer::new(1).unwrap().score(&b).unwrap();
+        for &method in Study::ExcessOverlap.methods() {
+            let (route, minimum) = overlap_route(method);
+            let Some(minimum) = minimum else { continue };
+            let call = excess_overlap(method, &b, Prepared::Overlap, &mut pool, &mut gpu).unwrap();
+            call.verify(&truth).unwrap();
+            call.verify_partition(route, &b).unwrap();
+            let expected = usize::from(b.pairs.contains(&frozen))
+                + usize::from(minimum == 2000 && b.pairs.contains(&added));
+            assert_eq!(
+                serde_json::json!(call)["excess_attempts"]["excess"],
+                expected
+            );
+            let misses = route != Method::Pool && b.pairs.contains(&miss);
+            assert_eq!(call.raw_miss_ids(), if misses { vec![81] } else { vec![] });
+            assert_eq!(
+                call.intervals.unwrap().scope.is_some(),
+                route == Method::LengthConcurrent && call.cpu_assigned > 0 && call.gpu_assigned > 0
+            );
+        }
+    }
+}
+
+#[test]
 fn length_overlap_drains_both_owners_on_error() {
     let b = Batch::new(vec![
         Pair::new(11, A, b"").unwrap(),

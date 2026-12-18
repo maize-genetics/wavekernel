@@ -951,6 +951,20 @@ fn invalid_bench_arguments_are_usage_errors() {
         &["bench", "--overlap"],
         &["bench", "--overlap", "--parity-verified", "--evaluation"],
         &["bench", "--overlap", "--parity-verified", "--workers", "4"],
+        &["bench", "--excess-overlap"],
+        &[
+            "bench",
+            "--excess-overlap",
+            "--parity-verified",
+            "--evaluation",
+        ],
+        &[
+            "bench",
+            "--excess-overlap",
+            "--parity-verified",
+            "--workers",
+            "4",
+        ],
         &["bench", "--prescreen", "--maize"],
         &["bench", "--prescreen", "--evaluation"],
         &["bench", "--length-matched", "--evaluation"],
@@ -1041,6 +1055,7 @@ fn no_backends_means_unavailable_not_fake_timings() {
         "--work-order",
         "--work-order-trace",
         "--overlap",
+        "--excess-overlap",
         "--excess",
         "--excess-trace",
     ] {
@@ -1081,7 +1096,12 @@ fn no_backends_means_unavailable_not_fake_timings() {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        if mode == "--overlap" {
+        if mode == "--excess-overlap" {
+            assert_eq!(rows[0]["mode"], "excess_overlap");
+            assert_eq!(rows[0]["engine_workers"]["metal_recovery"], 10);
+            assert_eq!(rows[0]["plan"].as_array().unwrap().len(), 4);
+            assert_eq!(rows[0]["methods"].as_array().unwrap().len(), 12);
+        } else if mode == "--overlap" {
             assert_eq!(rows[0]["mode"], "overlap");
             assert_eq!(rows[0]["engine_workers"]["metal_recovery"], 10);
             assert_eq!(rows[0]["engine_workers"]["split_shared_pool"], 10);

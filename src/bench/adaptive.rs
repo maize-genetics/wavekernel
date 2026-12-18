@@ -31,6 +31,7 @@ pub enum Study {
     Similarity,
     Hybrid,
     Overlap,
+    ExcessOverlap,
     OverlapConfirmation,
     Prescreen,
     PrescreenEvaluation,
@@ -72,6 +73,10 @@ pub enum Method {
     ExcessBypass4,
     ExcessPool,
     ExcessBypass,
+    ExcessConcurrent,
+    CrossoverPool,
+    CrossoverBypass,
+    CrossoverConcurrent,
     ColdUnmasked,
     ColdMasked,
     WarmUnmasked,
@@ -144,7 +149,10 @@ impl Study {
     }
 
     fn overlap(self) -> bool {
-        matches!(self, Self::Overlap | Self::OverlapConfirmation)
+        matches!(
+            self,
+            Self::Overlap | Self::ExcessOverlap | Self::OverlapConfirmation
+        )
     }
 
     pub fn shared_recovery(self) -> bool {
@@ -174,6 +182,20 @@ impl Study {
             Self::Progressive => &[Pool, Metal, Small, Restart],
             Self::Similarity => &[Single, Pool, Metal, LengthMetal, SketchMetal, SketchRoute],
             Self::Hybrid => &[Single, Pool, Metal, Sequential, Concurrent],
+            Self::ExcessOverlap => &[
+                Pool,
+                Metal,
+                Sequential,
+                Concurrent,
+                LengthBypass,
+                LengthConcurrent,
+                ExcessPool,
+                ExcessBypass,
+                ExcessConcurrent,
+                CrossoverPool,
+                CrossoverBypass,
+                CrossoverConcurrent,
+            ],
             Self::Overlap | Self::OverlapConfirmation => &[
                 Single,
                 Pool,
@@ -382,6 +404,15 @@ pub fn plan(study: Study) -> Vec<Work> {
             seed: 0x2300 + i as u64,
         }));
     }
+    if study == Study::ExcessOverlap {
+        // Same three 2 kb development cells and seeds as the original overlap pilot.
+        let mut cells = vec![Work::Gaps {
+            evaluation: false,
+            cell: "mixed",
+        }];
+        cells.extend_from_slice(&plan[2..=4]);
+        return cells;
+    }
     plan.extend([
         Work::Repeats,
         Work::Development(150),
@@ -496,10 +527,24 @@ pub fn measure_hardware(
     recovery: &mut crate::cpu::CpuScorer,
     pipelines: &mut [crate::gpu::GpuScorer],
 ) -> Result<Vec<Value>, String> {
-    if study == Study::OverlapConfirmation
+    if matches!(study, Study::OverlapConfirmation | Study::ExcessOverlap)
         && [&*single, &*pool].map(crate::cpu::diagnostic::workers) != [1, 10]
     {
-        return Err("overlap confirmation requires inline and ten workers".into());
+        return Err("overlap requires inline and ten workers".into());
+    }
+    if study == Study::ExcessOverlap {
+        let gpu = pipelines
+            .iter_mut()
+            .find(|p| p.score_limit() == capacity::CONTROL)
+            .ok_or("missing Metal pipeline")?;
+        return trials(study, work, |method, batch, prepared| {
+            let cpu = if method == Method::Single {
+                &mut *single
+            } else {
+                &mut *pool
+            };
+            schedule::excess_overlap(method, batch, prepared, cpu, gpu)
+        });
     }
     if study.matched() {
         if study.excess()
@@ -556,7 +601,7 @@ pub fn measure(
     mut cpu: impl FnMut(Method, bool, &Batch<'_>) -> Scores,
     mut gpu: impl FnMut(u32, &Batch<'_>) -> Scores + Send,
 ) -> Result<Vec<Value>, String> {
-    if study.matched() {
+    if study.matched() || study == Study::ExcessOverlap {
         return Err("matched study requires the exact hardware dispatch".into());
     }
     trials(study, work, |method, batch, prepared| {
@@ -603,7 +648,9 @@ fn validate_work(study: Study, work: Work) -> Result<(), String> {
     }
     if let Work::Gaps { evaluation, cell } = work
         && study.gaps_split() != Some(evaluation)
-        && !(study == Study::Overlap && !evaluation && cell == "mixed")
+        && !(matches!(study, Study::Overlap | Study::ExcessOverlap)
+            && !evaluation
+            && cell == "mixed")
     {
         return Err("wrong study for maize-gaps split".into());
     }
@@ -672,7 +719,12 @@ fn trials(
         for call in &calls {
             call.verify(&truth)?;
             if study.overlap() || study.excess() {
-                call.verify_partition(method, &batch)?;
+                let route = if study == Study::ExcessOverlap {
+                    schedule::overlap_route(method).0
+                } else {
+                    method
+                };
+                call.verify_partition(route, &batch)?;
             }
         }
         Ok::<_, String>((elapsed_ns, calls))
@@ -701,7 +753,9 @@ fn trials(
             }
             if matches!(
                 study,
-                Study::OverlapConfirmation | Study::SelectiveScreenEvaluation
+                Study::OverlapConfirmation
+                    | Study::ExcessOverlap
+                    | Study::SelectiveScreenEvaluation
             ) || study.excess()
             {
                 row["raw_miss_ids"] = json!(calls[0].raw_miss_ids());

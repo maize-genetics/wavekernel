@@ -110,6 +110,9 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             "--similarity" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Similarity)),
             "--hybrid" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Hybrid)),
             "--overlap" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Overlap)),
+            "--excess-overlap" if mode.is_none() => {
+                mode = Some(Mode::Adaptive(Study::ExcessOverlap))
+            }
             "--prescreen" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Prescreen)),
             "--index-reuse" if mode.is_none() => mode = Some(Mode::Adaptive(Study::IndexReuse)),
             "--sparse-screen" if mode.is_none() => mode = Some(Mode::Adaptive(Study::SparseScreen)),
@@ -161,7 +164,13 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             Mode::Adaptive(Study::SelectiveScreenEvaluation)
         }
         (_, true, _) => return None,
-        (Mode::WorkOrder { .. } | Mode::Wk29 { .. } | Mode::Adaptive(Study::Overlap), _, false) => {
+        (
+            Mode::WorkOrder { .. }
+            | Mode::Wk29 { .. }
+            | Mode::Adaptive(Study::Overlap | Study::ExcessOverlap),
+            _,
+            false,
+        ) => {
             return None;
         }
         (mode, false, _) => mode,
@@ -390,6 +399,7 @@ fn run_block(config: &Options, series: Option<bool>) -> ExitCode {
         header["limits"] = json!(study.limits());
         header["source"] = json!(match study {
             Study::Progressive | Study::OverlapConfirmation => "synthetic",
+            Study::ExcessOverlap => "maize_gaps_development_mixed_and_synthetic",
             Study::ExcessConfirmation => "wk29_gaps_confirmation",
             Study::Prescreen
             | Study::LengthMatched

@@ -197,6 +197,9 @@ pub(super) struct Call {
     cpu_assigned: usize,
     gpu_assigned: usize,
     recovered: usize,
+    #[cfg(all(feature = "gpu", feature = "wfa2"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    excess_attempts: Option<crate::cpu::diagnostic::Attempts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     gpu_completed: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -359,6 +362,53 @@ fn admit(batch: &Batch<'_>) -> Result<(), String> {
         return Err("adaptive batch exceeds admission budget".into());
     }
     Ok(())
+}
+
+// P3 varies the initial scorer independently of the scheduler. WK29's
+// matched dispatch continues to use its original implementation below.
+pub(super) fn overlap_route(method: Method) -> (Method, Option<usize>) {
+    use Method::*;
+    match method {
+        ExcessPool => (Pool, Some(6001)),
+        ExcessBypass => (LengthBypass, Some(6001)),
+        ExcessConcurrent => (LengthConcurrent, Some(6001)),
+        CrossoverPool => (Pool, Some(2000)),
+        CrossoverBypass => (LengthBypass, Some(2000)),
+        CrossoverConcurrent => (LengthConcurrent, Some(2000)),
+        _ => (method, None),
+    }
+}
+
+#[cfg(all(feature = "gpu", feature = "wfa2"))]
+pub(super) fn excess_overlap(
+    method: Method,
+    batch: &Batch<'_>,
+    prepared: Prepared<'_>,
+    cpu: &mut crate::cpu::CpuScorer,
+    gpu: &mut crate::gpu::GpuScorer,
+) -> Result<Call, String> {
+    use crate::cpu::diagnostic::{Attempts, GapRange};
+    let (route, minimum) = overlap_route(method);
+    let counts = Attempts::default();
+    let mut call = score_prepared(
+        route,
+        batch,
+        prepared,
+        |recovering, sub| {
+            let scores = match minimum {
+                Some(minimum) if !recovering => GapRange {
+                    minimum,
+                    cap_below_4000: None,
+                }
+                .score(cpu, sub, None, Instant::now(), &counts),
+                _ => cpu.score(sub),
+            };
+            scores.map_err(|e| e.to_string())
+        },
+        &mut |_, sub| gpu.score(sub).map_err(|e| e.to_string()),
+    )?;
+    call.excess_attempts = minimum.map(|_| counts);
+    Ok(call)
 }
 
 #[cfg(all(feature = "gpu", feature = "wfa2"))]
