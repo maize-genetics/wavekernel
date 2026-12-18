@@ -53,6 +53,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
     let mut workers = None;
     let mut source = Source::Synthetic;
     let mut verified = false;
+    let mut evaluation = false;
     while let Some(arg) = args.next() {
         match arg.to_str()? {
             "--smoke" if mode.is_none() => mode = Some(Mode::Smoke),
@@ -71,6 +72,8 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             "--progressive" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Progressive)),
             "--similarity" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Similarity)),
             "--hybrid" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Hybrid)),
+            "--prescreen" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Prescreen)),
+            "--evaluation" if !evaluation => evaluation = true,
             "--workers" if workers.is_none() => {
                 workers = Some(args.next()?.to_str()?.parse().ok()?)
             }
@@ -79,7 +82,13 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             _ => return None,
         }
     }
-    let mode = mode?;
+    let mode = match (mode?, evaluation, verified) {
+        (Mode::Adaptive(Study::Prescreen), true, true) => {
+            Mode::Adaptive(Study::PrescreenEvaluation)
+        }
+        (_, true, _) => return None,
+        (mode, false, _) => mode,
+    };
     if matches!(
         mode,
         Mode::Crossover
@@ -175,10 +184,11 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         header["methods"] = json!(study.methods());
         header["plan"] = json!(adaptive::plan(study));
         header["limits"] = json!(study.limits());
-        header["source"] = json!(if study == Study::Progressive {
-            "synthetic"
-        } else {
-            "synthetic_and_wk24_development"
+        header["source"] = json!(match study {
+            Study::Progressive => "synthetic",
+            Study::Prescreen => "maize_gaps_development",
+            Study::PrescreenEvaluation => "maize_gaps_evaluation",
+            _ => "synthetic_and_wk24_development",
         });
         header["seed"] = Value::Null;
         header["max_pairs"] = json!(adaptive::MAX_PAIRS);

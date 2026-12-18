@@ -153,3 +153,12 @@ groups by sampled matches, and [WK28](docs/handoffs/WK28.md)
 pilots with `python3 -B tools/test_wk_adaptive.py`. These single launches
 do not establish winners or change the explicit backend recommendation.
 
+[Long maize prescreen](docs/handoffs/maize-prescreen.md) compares length
+bypass, masked and unmasked 21-mer chains, and certified single gaps.
+On 2,048 held-out mixed pairs, length alone avoided 128 of 156 Metal
+misses. Chaining avoided another 15 but increased total time. The
+anchor-forced gap estimates are diagnostics only. Replay the evidence
+with `python3 -B tools/test_wk_adaptive.py` or prepare the
+[external inputs](testdata/golden/maize-gaps/protocol.md) for the
+opt-in `bench --prescreen` development run.
+

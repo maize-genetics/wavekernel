@@ -40,10 +40,17 @@ fn reusable_workers_agree_with_independent_dp() {
     for a in &words {
         for b in &words {
             let id = u32::MAX - pairs.len() as u32;
-            pairs.push(Pair::new(id, a, b).unwrap());
+            let pair = Pair::new(id, a, b).unwrap();
+            let optimum = cost(a, b);
+            let d = a.len().abs_diff(b.len()) as u32;
+            assert_eq!(
+                wavekernel::bench::adaptive::certified_gap(&pair),
+                (d > 0 && optimum == d + 1).then_some(optimum)
+            );
+            pairs.push(pair);
             expected.push(PairResult {
                 id,
-                score: Score::Complete(cost(a, b)),
+                score: Score::Complete(optimum),
             });
         }
     }

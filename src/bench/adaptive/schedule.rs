@@ -1,4 +1,4 @@
-use super::{MAX_BASES, MAX_PAIRS, Method, PROGRESSION, Scores, capacity};
+use super::{MAX_BASES, MAX_PAIRS, Method, PROGRESSION, Scores, capacity, prescreen};
 use crate::{Batch, Pair, PairResult, Score};
 use serde::Serialize;
 use std::time::Instant;
@@ -32,6 +32,8 @@ struct Partition {
     cpu: Vec<usize>,
     gpu: Vec<usize>,
     sizes: [usize; 4],
+    screen: Option<prescreen::Stats>,
+    certified: Vec<(usize, u32)>,
 }
 
 fn partition(method: Method, batch: &Batch<'_>) -> Partition {
@@ -41,6 +43,33 @@ fn partition(method: Method, batch: &Batch<'_>) -> Partition {
             let mid = batch.pairs.len().div_ceil(2);
             plan.cpu.extend(0..mid);
             plan.gpu.extend(mid..batch.pairs.len());
+        }
+        Method::LengthBypass
+        | Method::Unmasked
+        | Method::Masked
+        | Method::CertifiedPool
+        | Method::CertifiedMetal => {
+            let mut stats = prescreen::Stats::default();
+            for (i, p) in batch.pairs.iter().enumerate() {
+                if matches!(method, Method::CertifiedPool | Method::CertifiedMetal)
+                    && let Some(cost) = prescreen::certified_gap(p)
+                {
+                    plan.certified.push((i, cost));
+                    continue;
+                }
+                let d = p.query().len().abs_diff(p.candidate().len());
+                // For d>0 at least d gap bases and one opening are required.
+                if method == Method::CertifiedPool
+                    || d >= capacity::CONTROL as usize
+                    || (matches!(method, Method::Unmasked | Method::Masked)
+                        && prescreen::route_cpu(p, method == Method::Masked, &mut stats))
+                {
+                    plan.cpu.push(i);
+                } else {
+                    plan.gpu.push(i);
+                }
+            }
+            plan.screen = Some(stats);
         }
         Method::LengthMetal | Method::SketchMetal | Method::SketchRoute => {
             let mut buckets: [Vec<usize>; 4] = Default::default();
@@ -88,6 +117,10 @@ pub(super) struct Call {
     cpu_assigned: usize,
     gpu_assigned: usize,
     recovered: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    screen: Option<prescreen::Stats>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    certified: Vec<(usize, u32)>,
     buckets: [usize; 4],
     stages: Vec<Stage>,
     grouping_ns: u128,
@@ -107,6 +140,15 @@ impl Call {
     pub(super) fn verify(&self, truth: &[PairResult]) -> Result<(), String> {
         if self.results != truth || self.cpu_assigned + self.gpu_assigned != truth.len() {
             return Err("ordered result or ownership mismatch".into());
+        }
+        if self.certified.len() > self.cpu_assigned
+            || self.certified.iter().any(|&(i, cost)| {
+                truth
+                    .get(i)
+                    .is_none_or(|r| r.score != Score::Complete(cost))
+            })
+        {
+            return Err("invalid gap certificate".into());
         }
         let mut pending = self.gpu_assigned;
         for stage in &self.stages {
@@ -199,11 +241,15 @@ pub(super) fn score(
         cpu: assigned,
         gpu: mut pending,
         sizes,
+        screen,
+        certified,
     } = partition(method, batch);
     let mut call = Call {
-        cpu_assigned: assigned.len(),
+        cpu_assigned: assigned.len() + certified.len(),
         gpu_assigned: pending.len(),
         buckets: sizes,
+        screen,
+        certified,
         grouping_ns: grouping.elapsed().as_nanos(),
         results: batch
             .pairs
@@ -216,12 +262,20 @@ pub(super) fn score(
         ..Call::default()
     };
     let copy = Instant::now();
+    for &(i, cost) in &call.certified {
+        call.results[i].score = Score::Complete(cost);
+    }
     let left = subset(batch, &assigned);
     let reordered = matches!(
         method,
         Method::LengthMetal
             | Method::SketchMetal
             | Method::SketchRoute
+            | Method::LengthBypass
+            | Method::Unmasked
+            | Method::Masked
+            | Method::CertifiedPool
+            | Method::CertifiedMetal
             | Method::Sequential
             | Method::Concurrent
     )

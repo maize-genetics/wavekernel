@@ -1,5 +1,8 @@
 //! Opt-in all-score experiments. Only the workload driver sees seeds and labels.
+mod prescreen;
 mod schedule;
+
+pub use prescreen::certified_gap;
 
 use super::{
     TRIALS, capacity, controls,
@@ -22,6 +25,8 @@ pub enum Study {
     Progressive,
     Similarity,
     Hybrid,
+    Prescreen,
+    PrescreenEvaluation,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -37,6 +42,11 @@ pub enum Method {
     SketchRoute,
     Sequential,
     Concurrent,
+    LengthBypass,
+    Unmasked,
+    Masked,
+    CertifiedPool,
+    CertifiedMetal,
 }
 
 impl Study {
@@ -46,6 +56,17 @@ impl Study {
             Self::Progressive => &[Pool, Metal, Small, Restart],
             Self::Similarity => &[Single, Pool, Metal, LengthMetal, SketchMetal, SketchRoute],
             Self::Hybrid => &[Single, Pool, Metal, Sequential, Concurrent],
+            Self::Prescreen | Self::PrescreenEvaluation => &[
+                Single,
+                Pool,
+                Metal,
+                SketchRoute,
+                LengthBypass,
+                Unmasked,
+                Masked,
+                CertifiedPool,
+                CertifiedMetal,
+            ],
         }
     }
 
@@ -63,9 +84,22 @@ pub enum Work {
     Control(controls::Control),
     Repeats,
     Development(usize),
+    Gaps {
+        evaluation: bool,
+        cell: &'static str,
+    },
 }
 
 pub fn plan(study: Study) -> Vec<Work> {
+    if matches!(study, Study::Prescreen | Study::PrescreenEvaluation) {
+        return prescreen::CELLS
+            .iter()
+            .map(|&cell| Work::Gaps {
+                evaluation: study == Study::PrescreenEvaluation,
+                cell,
+            })
+            .collect();
+    }
     if study == Study::Progressive {
         let mut plan: Vec<_> = controls::plan(false)
             .into_iter()
@@ -116,6 +150,7 @@ impl Work {
     fn inputs(self) -> Result<Inputs, String> {
         match self {
             Self::Control(c) => c.cell.inputs(c.seed),
+            Self::Gaps { evaluation, cell } => prescreen::inputs(evaluation, cell),
             Self::Repeats => Ok(Inputs(
                 (0..256)
                     .map(|i| {
@@ -185,6 +220,14 @@ pub fn measure(
     mut cpu: impl FnMut(Method, bool, &Batch<'_>) -> Scores,
     mut gpu: impl FnMut(u32, &Batch<'_>) -> Scores + Send,
 ) -> Result<Vec<Value>, String> {
+    if let Work::Gaps { evaluation, .. } = work
+        && !matches!(
+            (study, evaluation),
+            (Study::Prescreen, false) | (Study::PrescreenEvaluation, true)
+        )
+    {
+        return Err("wrong study for maize-gaps split".into());
+    }
     let inputs = work.inputs()?;
     let (batch, checksum) = inputs.prepare()?;
     let truth = cpu(Method::Single, false, &batch)?;
@@ -239,6 +282,12 @@ pub fn measure(
                 "position":position, "elapsed_ns":elapsed_ns, "calls":calls
             }));
         }
+    }
+    if matches!(work, Work::Gaps { .. }) {
+        let mut diagnostic =
+            prescreen::diagnostic(&batch, &costs, |b| cpu(Method::Single, false, b))?;
+        diagnostic["checksum"] = json!(checksum);
+        records.push(diagnostic);
     }
     Ok(records)
 }

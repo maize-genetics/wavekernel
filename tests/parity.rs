@@ -67,7 +67,12 @@ fn adaptive_all_score_arms_match_inline_wfa2() {
         .iter()
         .map(|&s| GpuScorer::with_extension_limit(Extension::TwoBit, s).unwrap())
         .collect();
-    for study in [Study::Progressive, Study::Similarity, Study::Hybrid] {
+    for study in [
+        Study::Progressive,
+        Study::Similarity,
+        Study::Hybrid,
+        Study::Prescreen,
+    ] {
         let work = Work::Control(Control {
             cell: Cell {
                 case: Case::FallbackHeavy,

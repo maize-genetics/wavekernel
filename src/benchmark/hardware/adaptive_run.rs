@@ -47,7 +47,15 @@ pub(super) fn execute(
         );
         match rows {
             Ok(rows) => {
-                for row in rows {
+                for mut row in rows {
+                    if row["type"] == "collapse_diagnostic" {
+                        // Process snapshot after the cell, not a per-arm peak.
+                        let pid = std::process::id().to_string();
+                        row["post_cell_rss_kib"] = json!(
+                            command("ps", &["-o", "rss=", "-p", &pid])
+                                .and_then(|s| s.trim().parse::<u64>().ok())
+                        );
+                    }
                     println!("{row}");
                 }
             }

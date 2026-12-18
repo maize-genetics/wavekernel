@@ -28,8 +28,12 @@ def pilot(mode):
 
 def signature(call):
     stages = [(s["limit"], s["submitted"], s["misses"]) for s in call["stages"]]
-    return dict(cpu=call["cpu_assigned"], gpu=call["gpu_assigned"],
-                recovered=call["recovered"], buckets=call["buckets"], stages=stages)
+    result = dict(cpu=call["cpu_assigned"], gpu=call["gpu_assigned"],
+                  recovered=call["recovered"], buckets=call["buckets"], stages=stages)
+    for field in ("screen", "certified"):
+        if field in call:
+            result[field] = call[field]
+    return result
 
 
 def cell(rows, methods, expected, frozen, count):

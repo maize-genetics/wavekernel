@@ -208,6 +208,45 @@ fn sketch_is_blind_to_ids_order_and_misleading_matches() {
 }
 
 #[test]
+fn length_proof_stops_at_the_inclusive_gpu_boundary() {
+    let long = [b'A'; 5001];
+    let b = Batch::new(vec![
+        Pair::new(19, &A[..287], b"").unwrap(),
+        Pair::new(10, b"", &A[..288]).unwrap(),
+        Pair::new(77, &long, b"A").unwrap(),
+        Pair::new(9, b"A", &long).unwrap(),
+    ])
+    .unwrap();
+    let truth: Vec<_> = b
+        .pairs
+        .iter()
+        .zip([288, 289, 5001, 5001])
+        .map(|(p, c)| PairResult {
+            id: p.id(),
+            score: Score::Complete(c),
+        })
+        .collect();
+    for method in [Method::LengthBypass, Method::Unmasked, Method::Masked] {
+        let call = score(
+            method,
+            &b,
+            |recovering, sub| {
+                assert!(!recovering);
+                assert_eq!(sub.pairs, b.pairs[1..]);
+                Ok(truth[1..].to_vec())
+            },
+            &mut |s, sub| {
+                assert_eq!(s, 288);
+                assert_eq!(sub.pairs, b.pairs[..1]);
+                Ok(truth[..1].to_vec())
+            },
+        )
+        .unwrap();
+        call.verify(&truth).unwrap();
+    }
+}
+
+#[test]
 fn concurrent_jobs_overlap_and_join_before_all_miss_recovery() {
     let rows = fixture(&[0, 4, 2, 289, 300]);
     let b = batch(&rows);

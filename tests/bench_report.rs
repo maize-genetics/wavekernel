@@ -903,6 +903,9 @@ fn invalid_bench_arguments_are_usage_errors() {
         &["bench", "--progressive", "--similarity"],
         &["bench", "--similarity", "--maize"],
         &["bench", "--hybrid", "--workers", "4"],
+        &["bench", "--prescreen", "--maize"],
+        &["bench", "--prescreen", "--evaluation"],
+        &["bench", "--hybrid", "--evaluation", "--parity-verified"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
             .args(args)
@@ -922,6 +925,7 @@ fn no_backends_means_unavailable_not_fake_timings() {
         "--progressive",
         "--similarity",
         "--hybrid",
+        "--prescreen",
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
             .args(["bench", mode])
