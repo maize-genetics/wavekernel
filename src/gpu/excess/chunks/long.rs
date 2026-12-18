@@ -5,6 +5,8 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::io::Read;
 
+mod caller;
+
 const ARMS: [&str; 4] = ["wfa2", "reduce", "cap640", "tiled"];
 
 #[test]

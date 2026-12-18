@@ -30,7 +30,7 @@ pub(crate) fn limits(l: &wgpu::Limits) -> Value {
     })
 }
 
-fn device(gpu: &GpuScorer) -> Value {
+pub(crate) fn device(gpu: &GpuScorer) -> Value {
     let (adapter, granted) = gpu.limits();
     json!({
         "name": gpu.adapter_info().name, "adapter": limits(adapter), "granted": limits(&granted),
@@ -50,6 +50,19 @@ fn reduced(
         }),
         Reduction::Residual(r) => align(&r),
     }
+}
+
+// Pre-admitted long pairs only. Preserve exhaustion for the mixed caller's
+// joint bypass/recovery queue, rather than immediately restarting each job.
+pub(crate) fn capped(cpu: &mut CpuScorer, batch: &Batch<'_>) -> Vec<PairResult> {
+    parallel(cpu, batch, None, Instant::now(), |p| {
+        Ok(PairResult {
+            id: p.id(),
+            score: excess::bounded_cost(p.query(), p.candidate(), 640)
+                .map_or(Score::OverLimit, Score::Complete),
+        })
+    })
+    .unwrap()
 }
 
 pub(crate) fn control(cpu: &mut CpuScorer, batch: &Batch<'_>, arm: &str) -> Vec<PairResult> {
