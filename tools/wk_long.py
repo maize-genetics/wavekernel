@@ -97,10 +97,11 @@ def host_info():
     return host
 
 
-def metadata(out, path, schema="wk-long-dev-1"):
+def metadata(out, path, schema="wk-long-dev-1", *, extra_paths=()):
     from run_gap_range import source_patch, output
     extra = ["examples/wk_long.rs", "examples/wk_long", "examples/cpu_path.rs", "tests/reference.rs",
-             "tools/wk_long.py", "tools/test_wk_long.py", "tools/wk_paths.py", "tools/test_wk_paths.py"]
+             "tools/wk_long.py", "tools/test_wk_long.py", "tools/wk_paths.py", "tools/test_wk_paths.py",
+             *extra_paths]
     patch = source_patch(extra)
     (out / "source.patch").write_bytes(patch)
     shutil.copyfile(ROOT / "Cargo.lock", out / "Cargo.lock")

@@ -200,11 +200,15 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let (workers, n, case) = match args.as_slice() {
         [mode] if mode == "fixtures" => return Ok(tsv(&panel(50), std::io::stdout().lock())?),
+        [mode, id] if mode == "maize-dev" => return paths::maize_dev(id.parse()?),
         [mode, case] if mode == "paths" => return paths::run(case.parse()?),
         [mode, case] if mode == "single" => (1, 1, case.parse::<usize>()?),
         [mode, n, workers] if mode == "batch" => (workers.parse()?, n.parse()?, 0),
         _ => {
-            return Err("expected fixtures | single CASE | paths CASE | batch SIZE WORKERS".into());
+            return Err(
+                "expected fixtures | single CASE | paths CASE | maize-dev ID | batch SIZE WORKERS"
+                    .into(),
+            );
         }
     };
     if case >= CASES.len()

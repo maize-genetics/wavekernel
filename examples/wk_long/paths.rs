@@ -23,6 +23,61 @@ fn record(path: &Alignment, pair: Pair<'_>, cost: u32) -> Result<serde_json::Val
     }))
 }
 
+/// One cold development pair per process. The driver verifies the input lock
+/// before launch and independently replays the exported operations afterwards.
+pub(super) fn maize_dev(id: u32) -> Result<()> {
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    let mut fields = line
+        .strip_suffix('\n')
+        .ok_or("missing newline")?
+        .split('\t');
+    let input_id = fields.next().ok_or("no ID")?.parse::<u32>()?;
+    let q = fields.next().ok_or("no query")?.as_bytes();
+    let c = fields.next().ok_or("no candidate")?.as_bytes();
+    if input_id != id
+        || fields.next().is_some()
+        || !matches!(q.len(), 92_500 | 100_000)
+        || !(1..=110_000).contains(&c.len())
+    {
+        return Err("invalid development input".into());
+    }
+    let start = Instant::now();
+    let pair = Pair::new(id, q, c)?;
+    let batch = Batch::new(vec![pair])?;
+    let mut scores = CpuScorer::new(1)?;
+    let mut paths = CpuAligner::new()?;
+    let setup = start.elapsed();
+    let start = Instant::now();
+    let control = scores.score(&batch)?;
+    let score = start.elapsed();
+    let [result] = control.as_slice() else {
+        return Err("wrong score count".into());
+    };
+    let Score::Complete(cost) = result.score else {
+        return Err("incomplete development control".into());
+    };
+    if result.id != id {
+        return Err("wrong control ID".into());
+    }
+    let start = Instant::now();
+    let path = paths.align(&pair)?;
+    let owned = start.elapsed();
+    println!(
+        "{}",
+        json!({
+            "id": id, "unit": "ns", "workers": 1, "profile": env!("WK_PROFILE"),
+            "rustc": env!("WK_RUSTC"), "wfa2": env!("WK_WFA2"),
+            "query_sha256": hex(&Sha256::digest(q)),
+            "candidate_sha256": hex(&Sha256::digest(c)),
+            "status": "complete", "cost": cost, "path_cost": path.cost,
+            "setup": setup.as_nanos(), "score": score.as_nanos(), "owned": owned.as_nanos(),
+            "path": record(&path, pair, cost)?,
+        })
+    );
+    Ok(())
+}
+
 pub(super) fn run(case: usize) -> Result<()> {
     let edits = if case < CASES.len() {
         CASES[case]
