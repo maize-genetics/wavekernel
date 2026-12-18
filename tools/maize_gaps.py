@@ -22,6 +22,7 @@ TARGET = {cell: 2048 if cell == "mixed" else 64 for cell in CELLS}
 GOLD = ROOT / "testdata/golden/maize-gaps"
 DATA = ROOT / "data/maize-gaps"
 ALIGN = "alignable_region"
+SALT = "wk-gap-v1"
 HEADER = "cell id chrom founder q0 q1 c0 c1 left right blocks event repeat query_sha256 candidate_sha256".split()
 
 
@@ -77,7 +78,7 @@ def blocks(data, founder, chrom):
     return out
 
 
-def nominations(rows, founder, chrom):
+def nominations(rows, founder, chrom, salt=SALT):
     # Hash before extraction, limiting only the prefix in each source stratum.
     insertions = ("structural_insertion_inB73", "structural_insertion_in" + founder)
     pools = defaultdict(list)
@@ -86,7 +87,7 @@ def nominations(rows, founder, chrom):
         left, right = rows[i], rows[j]
         if left[4] != ALIGN or right[4] != ALIGN or a-K < left[0] or b+K > right[1]:
             return
-        rank = sha(f"wk-gap-v1:{kind}:{founder}:{chrom}:{a}:{b}")
+        rank = sha(f"{salt}:{kind}:{founder}:{chrom}:{a}:{b}")
         pools[kind].append((rank, kind, a, b, left, right, event))
 
     for i in range(1, len(rows)-1):
@@ -160,8 +161,8 @@ def extract(q, c, founder, chrom, item, counts):
                 query=q[a:b].decode(), candidate=c[e:f].decode())
 
 
-def collect(files, pins, counts):
-    wanted = {pins[f"{f}:chr{c}"]["member"]: (f, c) for f in FOUNDERS for c in range(1, 7)}
+def collect(files, pins, counts, *, salt=SALT, chroms=range(1, 7)):
+    wanted = {pins[f"{f}:chr{c}"]["member"]: (f, c) for f in FOUNDERS for c in chroms}
     jobs = {}
     with tarfile.open(files["Dryad"], "r|gz") as tar:
         for member in tar:
@@ -170,9 +171,9 @@ def collect(files, pins, counts):
                 data = tar.extractfile(member).read()
                 require(hashlib.sha256(data).hexdigest() == pins[f"{f}:chr{c}"]["sha256"], member.name)
                 rows = blocks(data, f, c)
-                jobs[f, c] = (rows[-1][1], rows[-1][3], list(nominations(rows, f, c)))
+                jobs[f, c] = (rows[-1][1], rows[-1][3], list(nominations(rows, f, c, salt)))
     require(not wanted, "missing summaries")
-    names = {f"chr{c}": c for c in range(1, 7)}
+    names = {f"chr{c}": c for c in chroms}
     queries = {names[n]: q for n, q in fasta(files["B73"]) if n in names}
     result = defaultdict(list)
     for founder in FOUNDERS:

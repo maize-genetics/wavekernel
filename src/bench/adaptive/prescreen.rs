@@ -33,10 +33,27 @@ pub(super) fn inputs(evaluation: bool, cell: &str) -> Result<Inputs, String> {
         "development"
     };
     let summary: serde_json::Value = serde_json::from_str(SUMMARY).map_err(|e| e.to_string())?;
-    let info = &summary["splits"][split][cell];
     let path = format!("data/maize-gaps/{split}-{cell}.tsv");
-    let text = fs::read_to_string(&path)
-        .map_err(|e| format!("{path}: {e}; see testdata/golden/maize-gaps/protocol.md"))?;
+    locked_inputs(&path, &summary["splits"][split][cell])
+}
+
+pub(super) fn confirmation_inputs(cell: &str) -> Result<Inputs, String> {
+    const PANEL: &str = include_str!("../../../testdata/golden/wk29-gaps/panel/summary.json");
+    const SHA: &str = "e5e7e0779f1adb65a1b5ff6d8952d526db1542c157cf5d8d3a45d848a6965d10";
+    if !super::EXCESS_CONFIRMATION.contains(&cell) || digest(Sha256::new_with_prefix(PANEL)) != SHA
+    {
+        return Err("unknown or changed WK29 panel".into());
+    }
+    let summary: Value = serde_json::from_str(PANEL).map_err(|e| e.to_string())?;
+    locked_inputs(
+        &format!("data/wk29-gaps/{cell}.tsv"),
+        &summary["cells"][cell],
+    )
+}
+
+fn locked_inputs(path: &str, info: &Value) -> Result<Inputs, String> {
+    let text = fs::read_to_string(path)
+        .map_err(|e| format!("{path}: {e}; see the panel protocol in testdata/golden"))?;
     if info["sha256"] != digest(Sha256::new_with_prefix(text.as_bytes())) {
         return Err(format!("changed prescreen input: {path}"));
     }

@@ -1,0 +1,26 @@
+{
+  "cells": {
+    "gap_6001_10000": {
+      "n": 64,
+      "sha256": "a817f662dc28d1c15de3c49d38d9619b61526c34cb1913b24d37fc26bd2e7ed7"
+    },
+    "mixed": {
+      "n": 2048,
+      "sha256": "7b0ba012e3bb3fa986bf297fe27b049cda53e1c1866e13885a71f6dd42a49dd5"
+    }
+  },
+  "counts": {
+    "ambiguous": 16,
+    "anchor": 1906,
+    "delta": 57,
+    "nominated": 19350,
+    "other_cell": 6246,
+    "overlap": 291,
+    "quota": 8507,
+    "selected": 2112,
+    "size": 215
+  },
+  "maize_gaps_lock": "25b78edf045048358e7d731694fbaa8eae905b306fb4b4365f4e92d14c6569c4",
+  "salt": "wk29-gap-v1",
+  "source_lock": "23644a81a323dc3389957bdc92d3bdb899d4202108016a1ee960eb5403b51265"
+}

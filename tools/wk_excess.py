@@ -8,6 +8,7 @@ from pathlib import Path
 
 import wk_adaptive as adaptive
 import wk_controls as controls
+import wk29_panel
 from wk_controls import check, load
 from wk_prescreen import metadata
 
@@ -25,15 +26,19 @@ for suffix in ("4", ""):
 
 # SHA-256 of json.dumps(optimal_costs) from prescreen/eval-a.jsonl.gz, mixed.
 ORACLE = "079046c418d6330653ac2fcdcdeff53c05ebf2d8861d115af7b972e0c8eddcba"
+CONFIRMATION = {
+    "mixed": "c2477f05dc1ae3030983edaa485a8d269dde0dad719ade5e772e47fb454ac04d",
+    "gap_6001_10000": "f3c2b872645412bea0486452128d33db1b200d1477825b6490dfe2573ea9aebc",
+}
 
 
-def audit(run):
-    check(len(run) == 4 + 10*len(METHODS), "incomplete or extra records")
-    h, before, panel, *trials, after = run
+def validate(run, mode, source, plan):
+    check(len(run) == 3 + len(plan)*(1 + 10*len(METHODS)), "incomplete or extra records")
+    h = run[0]
     check(h["type"] == "run" and h["schema"] == "wavekernel-adaptive-v1"
-          and h["mode"] == MODE and h["source"] == "maize_gaps_evaluation"
+          and h["mode"] == mode and h["source"] == source
           and h["mock"] is False and h["parity_verified"] is True
-          and h["plan"] == [WORK] and h["methods"] == METHODS and h["workers"] == [4, 10]
+          and h["plan"] == plan and h["methods"] == METHODS and h["workers"] == [4, 10]
           and h["engine_workers"] == WORKERS and h["max_pairs"] == 8192
           and h["max_bases"] == 40*1024*1024 and h["trials"] == 10 and h["warmups"] == 2
           and h["timing"] == "paired_host_end_to_end" and not h.get("diagnostic")
@@ -48,16 +53,18 @@ def audit(run):
           and re.fullmatch("[0-9a-f]{64}", h["binary_sha256"]) and h["session"] > 0
           and set(h["cold_ns"]) == {"single", "pool", "recovery", "metal_288"}
           and all(type(t) is int and t > 0 for t in h["cold_ns"].values()), "invalid configuration")
-    for obs, point in ((before, "before"), (after, "after")):
+    for obs, point in ((run[1], "before"), (run[-1], "after")):
         check(obs["type"] == "telemetry" and obs["point"] == point
               and obs["condition"] == "ordinary", "missing telemetry")
 
-    info, lengths = metadata("evaluation")
-    sizes, costs = lengths["mixed"], panel["optimal_costs"]
+
+def audit_cell(records, work, info, sizes, oracle):
+    panel, *trials = records
+    costs = panel["optimal_costs"]
     target = [i for i, (a, b) in enumerate(sizes) if 6001 <= abs(a-b) <= 10000 and max(a, b) <= 14000]
-    check(panel["type"] == "workload" and panel["work"] == WORK and panel["target"] == target
-          and panel["checksum"] == info["mixed"]["sha256"] and len(costs) == len(sizes) == 2048
-          and hashlib.sha256(json.dumps(costs).encode()).hexdigest() == ORACLE,
+    check(panel["type"] == "workload" and panel["work"] == work and panel["target"] == target
+          and panel["checksum"] == info["sha256"] and len(costs) == len(sizes) == info["n"]
+          and hashlib.sha256(json.dumps(costs).encode()).hexdigest() == oracle,
           "changed input, target or WFA2 oracle")
     direct = {i for i, (a, b) in enumerate(sizes) if abs(a-b) >= 288}
     misses = [i for i, c in enumerate(costs) if c > 288]
@@ -69,11 +76,10 @@ def audit(run):
         raw[m] = eligible_misses if "bypass" in m else misses if gpu else []
         recovered = len(raw[m])
         expected[m] = dict(cpu=len(costs)-submitted, gpu=submitted, recovered=recovered,
-                           stages=[(288, submitted, recovered)] if gpu else [], buckets=[0]*4)
+                           stages=[(288, submitted, recovered)] if submitted else [], buckets=[0]*4)
         if gpu:
-            check(submitted > recovered, "no real GPU completions")
             expected[m]["gpu_completed"] = submitted-recovered
-    arms = adaptive.cell(iter(run[2:]), METHODS, panel, expected, 1)
+    arms = adaptive.cell(iter(records), METHODS, panel, expected, 1)
     for t in trials:
         c, = t["calls"]
         check(t["verified"] is True and t["raw_miss_ids"] == raw[t["method"]]
@@ -90,8 +96,33 @@ def audit(run):
         arm.update(workers=WORKERS[method], parity_errors=0, p95_ns=arm["ns"]["max"],
                    max_ns=arm["ns"]["max"], bypassed=arm["cpu"] if "bypass" in method else 0,
                    excess_pairs=len(target) if method.startswith("excess") else 0)
-        arm["vs"] = {k: arm["vs"][k] for k in REQUIRED.get(method, [])}
+        arm["eligible"] = "gpu_completed" not in arm or arm["gpu_completed"] > 0
+    for method, arm in arms.items():
+        arm["vs"] = {k: dict(arm["vs"][k], eligible=arm["eligible"] and arms[k]["eligible"])
+                     for k in REQUIRED.get(method, [])}
+    high = [i for i in target if costs[i] - abs(sizes[i][0]-sizes[i][1]) >= 200]
+    return dict(checksum=panel["checksum"], arms=arms, required=REQUIRED, high_excess_ids=high)
+
+
+def audit(run):
+    validate(run, MODE, "maize_gaps_evaluation", [WORK])
+    h = run[0]
+    info, lengths = metadata("evaluation")
+    arms = audit_cell(run[2:-1], WORK, info["mixed"], lengths["mixed"], ORACLE)["arms"]
+    check(all(a["eligible"] for a in arms.values()), "no real GPU completions")
     return dict(session=h["session"], cold_ns=h["cold_ns"], arms=arms)
+
+
+def confirmation(run):
+    plan = [{"confirmation": name} for name in CONFIRMATION]
+    validate(run, "excess_confirmation", "wk29_gaps_confirmation", plan)
+    info, sizes = wk29_panel.metadata()
+    cells = {}
+    count = 1 + 10*len(METHODS)
+    for i, (name, oracle) in enumerate(CONFIRMATION.items()):
+        start = 2+i*count
+        cells[name] = audit_cell(run[start:start+count], plan[i], info[name], sizes[name], oracle)
+    return dict(cells=cells, cold_ns=run[0]["cold_ns"])
 
 
 def report(runs, stability, rss, diagnostic=False):

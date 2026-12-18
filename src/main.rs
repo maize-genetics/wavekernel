@@ -20,6 +20,7 @@ const HELP: &str = concat!(
        wavekernel bench --selection [--parity-verified]
        wavekernel bench --packed-limits [--parity-verified]
        wavekernel bench --metal-variance [--parity-verified]
+       wavekernel bench (--wk29-check | --wk29) --parity-verified
        wavekernel bench (--sweet-spot | --sweet-spot-full) (1 | 2) [--parity-verified]
        wavekernel bench (--structural | --structural-50k) (1 | 2) [--parity-verified]
        wavekernel bench (--preprocess | --preprocess-50k) (1 | 2) [--parity-verified]
@@ -50,6 +51,8 @@ Benchmarks write JSON Lines to stdout.
   --selection        Evaluate frozen routing against three fixed backends on M5
   --packed-limits    Compare bytes and two-bit DNA at four bounds vs ten workers
   --metal-variance   Pair initial and sustained controls with 60 s of Metal load
+  --wk29-check       Check ranking on development and the synthetic block only
+  --wk29             Run the frozen five-block M5 evaluation (rested launches only)
   --sweet-spot       Screen 138 synthetic workloads, round 1 or 2, CPU vs Metal
   --sweet-spot-full  Include all 196 workloads (very high runtime and memory use)
   --structural R     Measure long insertions and deletions, pilot round 1 or 2

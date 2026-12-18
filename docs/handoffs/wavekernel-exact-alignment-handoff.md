@@ -129,6 +129,10 @@ Compare every group with exhaustive full-window WFA2. Cover singleton, all-tied,
 
 ## Priority 4 | Validate independently and close the evidence gaps
 
+**Status:** The [WK29 procedure and preflight evidence](WK29.md) are ready.
+The [Phase 3 draft](../poc/wavekernel-phase-3.md) awaits three rested M5
+controls and two evaluations. NVIDIA and AMD hardware is unavailable.
+
 ### Apple M5 and the Epic 3 decision
 
 1. **Freeze the experiment.** Record the revision and local diff, release binary hash, host and memory, OS, Rust, WFA2, wgpu, adapter, power settings, worker budgets, input hashes, selected methods, workload weights, exclusions and memory budget. Keep instrumented diagnostics separate from uninstrumented decision runs.

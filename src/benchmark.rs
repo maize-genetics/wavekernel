@@ -29,6 +29,7 @@ enum Mode {
     Structural { round: usize, large: bool },
     Preprocess { primary: bool, round: usize },
     WorkOrder { diagnostic: bool, excess: bool },
+    Wk29 { confirmation: bool },
     Adaptive(Study),
 }
 
@@ -82,6 +83,11 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             "--selection" if mode.is_none() => mode = Some(Mode::Selection),
             "--packed-limits" if mode.is_none() => mode = Some(Mode::PackedLimits),
             "--metal-variance" if mode.is_none() => mode = Some(Mode::MetalVariance),
+            flag @ ("--wk29" | "--wk29-check") if mode.is_none() => {
+                mode = Some(Mode::Wk29 {
+                    confirmation: flag == "--wk29",
+                });
+            }
             flag @ ("--sweet-spot" | "--sweet-spot-full") if mode.is_none() => {
                 mode = Some(Mode::SweetSpot {
                     round: experiment_round(args.next()?)?,
@@ -155,7 +161,9 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             Mode::Adaptive(Study::SelectiveScreenEvaluation)
         }
         (_, true, _) => return None,
-        (Mode::WorkOrder { .. } | Mode::Adaptive(Study::Overlap), _, false) => return None,
+        (Mode::WorkOrder { .. } | Mode::Wk29 { .. } | Mode::Adaptive(Study::Overlap), _, false) => {
+            return None;
+        }
         (mode, false, _) => mode,
     };
     if matches!(
@@ -169,6 +177,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             | Mode::Structural { .. }
             | Mode::Preprocess { .. }
             | Mode::WorkOrder { .. }
+            | Mode::Wk29 { .. }
             | Mode::Adaptive(_)
     ) && workers.is_some()
     {
@@ -183,6 +192,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
                 | Mode::Structural { .. }
                 | Mode::Preprocess { .. }
                 | Mode::WorkOrder { .. }
+                | Mode::Wk29 { .. }
                 | Mode::Adaptive(_)
         ) {
             selection::WORKERS
@@ -213,7 +223,7 @@ fn command(program: &str, args: &[&str]) -> Option<String> {
 }
 
 pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
-    let Some(config) = options(args) else {
+    let Some(mut config) = options(args) else {
         eprintln!("Invalid benchmark arguments. Run 'wavekernel --help' for usage.");
         return ExitCode::from(2);
     };
@@ -221,6 +231,39 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         println!("{}", crossover::manifest());
         return ExitCode::SUCCESS;
     }
+    if let Mode::Wk29 { confirmation } = config.mode {
+        if !cfg!(all(feature = "gpu", feature = "wfa2", feature = "maize"))
+            || env!("WK_PROFILE") != "release"
+            || !std::env::var("WK_BENCH_HOST").is_ok_and(|h| !h.trim().is_empty())
+            || (std::env::var("WK_RESTED").as_deref() == Ok("1")) != confirmation
+        {
+            eprintln!(
+                "WK29 requires release --all-features, WK_BENCH_HOST and WK_RESTED=1 only for a rested --wk29 launch"
+            );
+            return ExitCode::FAILURE;
+        }
+        // One process, one attestation and one RSS measurement. Each block
+        // drops its pools and pipelines before constructing the next.
+        let blocks = [
+            config.mode,
+            Mode::Adaptive(Study::OverlapConfirmation),
+            Mode::Adaptive(Study::ExcessConfirmation),
+            Mode::Adaptive(Study::ExcessEvaluation),
+            Mode::Adaptive(Study::SelectiveScreenEvaluation),
+        ];
+        for mode in blocks.into_iter().take(if confirmation { 5 } else { 2 }) {
+            config.mode = mode;
+            let status = run_block(&config, Some(confirmation));
+            if status != ExitCode::SUCCESS {
+                return status;
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+    run_block(&config, None)
+}
+
+fn run_block(config: &Options, series: Option<bool>) -> ExitCode {
     let mut header = json!({
         "type":"run", "schema":"wavekernel-bench-v1", "mock":false,
         "mode":if config.mode == Mode::Full {"full"} else {"smoke"}, "source":config.source,
@@ -238,6 +281,13 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
             "rustflags":env!("WK_CARGO_ENCODED_RUSTFLAGS"),
             "gpu":cfg!(feature="gpu"),"wfa2":cfg!(feature="wfa2"),"maize":cfg!(feature="maize")}
     });
+    if let Some(confirmation) = series {
+        header["wk29"] = json!(if confirmation {
+            "confirmation"
+        } else {
+            "check"
+        });
+    }
     if matches!(
         config.mode,
         Mode::ProfileMetal
@@ -317,6 +367,21 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         header["warmups"] = json!(2);
         header["revision"] = json!(command("git", &["rev-parse", "HEAD"]));
         header["modified"] = json!(command("git", &["status", "--porcelain", "--", "src"]));
+    } else if let Mode::Wk29 { confirmation } = config.mode {
+        header["schema"] = json!("wavekernel-wk29-rank-v1");
+        header["mode"] = json!("wk29_rank");
+        header["source"] = json!(if confirmation {
+            "wk24_confirmation"
+        } else {
+            "wk24_development"
+        });
+        header["timing"] = json!("paired_host_end_to_end");
+        header["seed"] = Value::Null;
+        header["warmups"] = json!(2);
+        header["workers"] = json!([1, 4, 10]);
+        header["engine_workers"] = json!({"cpu":[1,4,10],"metal":1});
+        header["revision"] = json!(command("git", &["rev-parse", "HEAD"]));
+        header["modified"] = json!(command("git", &["status", "--porcelain", "--", "src"]));
     } else if let Mode::Adaptive(study) = config.mode {
         header["schema"] = json!("wavekernel-adaptive-v1");
         header["mode"] = json!(study);
@@ -324,7 +389,8 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         header["plan"] = json!(adaptive::plan(study));
         header["limits"] = json!(study.limits());
         header["source"] = json!(match study {
-            Study::Progressive => "synthetic",
+            Study::Progressive | Study::OverlapConfirmation => "synthetic",
+            Study::ExcessConfirmation => "wk29_gaps_confirmation",
             Study::Prescreen
             | Study::LengthMatched
             | Study::SparseScreen
@@ -352,7 +418,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
                 "single":1, "pool4":four, "metal4":four, "length_bypass4":four,
                 "pool":ten, "metal":ten, "length_bypass":ten
             });
-            if study == Study::ExcessEvaluation {
+            if study.excess() {
                 header["engine_workers"]["excess_pool4"] = json!(four);
                 header["engine_workers"]["excess_bypass4"] = json!(four);
                 header["engine_workers"]["excess_pool"] = json!(ten);
@@ -446,7 +512,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         header["timestamp_period_ns"] = Value::Null;
         header.as_object_mut().unwrap().remove("gpu_execution_ns");
     }
-    match execute(&config, &mut header) {
+    match execute(config, &mut header) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(reason) => {
@@ -460,6 +526,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
                     | Mode::Structural { .. }
                     | Mode::Preprocess { .. }
                     | Mode::WorkOrder { .. }
+                    | Mode::Wk29 { .. }
                     | Mode::Adaptive(_)
             ) {
                 println!("{}", json!({"type":"unavailable","reason":reason}));
@@ -497,6 +564,7 @@ use hardware::execute;
 mod hardware {
     mod adaptive_run;
     mod controls_run;
+    mod wk29_rank;
     use super::*;
     use std::time::Instant;
     use wavekernel::{
@@ -864,6 +932,21 @@ mod hardware {
     }
 
     pub(super) fn execute(config: &Options, header: &mut Value) -> Result<bool, String> {
+        if let Mode::Wk29 { confirmation } = config.mode {
+            controls_run::session(header, confirmation)?;
+            if header["chip"] != "Apple M5" || !header["revision"].is_string() {
+                return Err("WK29 requires Apple M5 and a source revision".into());
+            }
+            let before = controls_run::telemetry("ordinary", "before");
+            let rows = wk29_rank::run(confirmation, header)?;
+            println!("{header}");
+            println!("{before}");
+            for row in rows {
+                println!("{row}");
+            }
+            println!("{}", controls_run::telemetry("ordinary", "after"));
+            return Ok(true);
+        }
         let start = Instant::now();
         let single = CpuScorer::new(1).map_err(|e| e.to_string())?;
         let single_ns = start.elapsed().as_nanos();

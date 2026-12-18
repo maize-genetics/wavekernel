@@ -35,12 +35,15 @@ pub(super) fn session(header: &mut Value, attest_rest: bool) -> Result<(), Strin
     header["binary_sha256"] = json!(digest);
     header["host_label"] = json!(std::env::var("WK_BENCH_HOST").ok());
     header["rested"] = json!(attest_rest && std::env::var("WK_RESTED").as_deref() == Ok("1"));
-    header["session"] = json!(
+    // WK29 runs several blocks in one process. Never count a block
+    // boundary as a separate rested launch.
+    static SESSION: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
+    header["session"] = json!(SESSION.get_or_init(|| {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos()
-    );
+    }));
     Ok(())
 }
 

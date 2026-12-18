@@ -940,6 +940,11 @@ fn invalid_bench_arguments_are_usage_errors() {
         &["bench", "--packed-limits", "--workers", "4"],
         &["bench", "--metal-variance", "--maize"],
         &["bench", "--packed-limits", "--metal-variance"],
+        &["bench", "--wk29"],
+        &["bench", "--wk29-check"],
+        &["bench", "--wk29", "--parity-verified", "--workers", "4"],
+        &["bench", "--wk29", "--parity-verified", "--evaluation"],
+        &["bench", "--wk29", "--parity-verified", "--wk29-check"],
         &["bench", "--progressive", "--similarity"],
         &["bench", "--similarity", "--maize"],
         &["bench", "--hybrid", "--workers", "4"],
@@ -968,6 +973,19 @@ fn invalid_bench_arguments_are_usage_errors() {
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
     }
+}
+
+#[test]
+fn wk29_never_opens_final_groups_without_attestation() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
+        .args(["bench", "--wk29", "--parity-verified"])
+        .env("WK_BENCH_HOST", "test")
+        .env_remove("WK_RESTED")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("WK_RESTED"));
 }
 
 #[cfg(not(all(feature = "gpu", feature = "wfa2")))]

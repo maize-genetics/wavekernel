@@ -29,11 +29,13 @@ pub enum Study {
     Similarity,
     Hybrid,
     Overlap,
+    OverlapConfirmation,
     Prescreen,
     PrescreenEvaluation,
     LengthMatched,
     LengthMatchedEvaluation,
     ExcessEvaluation,
+    ExcessConfirmation,
     IndexReuse,
     IndexReuseEvaluation,
     SparseScreen,
@@ -132,14 +134,19 @@ impl Study {
     }
 
     pub fn matched(self) -> bool {
-        matches!(
-            self,
-            Self::LengthMatched | Self::LengthMatchedEvaluation | Self::ExcessEvaluation
-        )
+        self.excess() || matches!(self, Self::LengthMatched | Self::LengthMatchedEvaluation)
+    }
+
+    pub fn excess(self) -> bool {
+        matches!(self, Self::ExcessEvaluation | Self::ExcessConfirmation)
+    }
+
+    fn overlap(self) -> bool {
+        matches!(self, Self::Overlap | Self::OverlapConfirmation)
     }
 
     pub fn shared_recovery(self) -> bool {
-        self == Self::Overlap || self.reuse() || self.sparse() || self.selective()
+        self.overlap() || self.reuse() || self.sparse() || self.selective()
     }
 
     fn gaps_split(self) -> Option<bool> {
@@ -165,7 +172,7 @@ impl Study {
             Self::Progressive => &[Pool, Metal, Small, Restart],
             Self::Similarity => &[Single, Pool, Metal, LengthMetal, SketchMetal, SketchRoute],
             Self::Hybrid => &[Single, Pool, Metal, Sequential, Concurrent],
-            Self::Overlap => &[
+            Self::Overlap | Self::OverlapConfirmation => &[
                 Single,
                 Pool,
                 Metal,
@@ -224,7 +231,7 @@ impl Study {
                 WarmUnmasked,
                 WarmMasked,
             ],
-            Self::ExcessEvaluation => &[
+            Self::ExcessEvaluation | Self::ExcessConfirmation => &[
                 Single,
                 Pool4,
                 Metal4,
@@ -274,19 +281,45 @@ pub enum Work {
     Control(controls::Control),
     Repeats,
     SyntheticGaps,
+    OverlapConfirmation {
+        edit_bps: usize,
+        seed: u64,
+        insertion: bool,
+    },
     Development(usize),
     FounderPrefix {
         bp: usize,
         comparisons: usize,
     },
     SyntheticReuse(usize),
+    Confirmation(&'static str),
     Gaps {
         evaluation: bool,
         cell: &'static str,
     },
 }
 
+const OVERLAP_CONFIRMATION: [(usize, u64, bool); 4] = [
+    (100, 0x2901, false),
+    (500, 0x2905, false),
+    (1300, 0x2913, false),
+    (500, 0x2905, true),
+];
+const EXCESS_CONFIRMATION: [&str; 2] = ["mixed", "gap_6001_10000"];
+
 pub fn plan(study: Study) -> Vec<Work> {
+    if study == Study::ExcessConfirmation {
+        return EXCESS_CONFIRMATION.map(Work::Confirmation).into();
+    }
+    if study == Study::OverlapConfirmation {
+        return OVERLAP_CONFIRMATION
+            .map(|(edit_bps, seed, insertion)| Work::OverlapConfirmation {
+                edit_bps,
+                seed,
+                insertion,
+            })
+            .into();
+    }
     if study == Study::ExcessEvaluation {
         return vec![Work::Gaps {
             evaluation: true,
@@ -364,27 +397,36 @@ pub fn plan(study: Study) -> Vec<Work> {
     plan
 }
 
+fn synthetic_overlap(edit_bps: usize, seed: u64, insertion: bool) -> Result<Inputs, String> {
+    let mut inputs = Cell {
+        pairs: 8192,
+        case: Case::Grouped {
+            length: 2000,
+            edit_bps,
+        },
+    }
+    .inputs(seed)?;
+    if insertion {
+        // P2 distribution shift: replace every sixteenth candidate, starting at zero.
+        for (q, c) in inputs.0.iter_mut().step_by(16) {
+            *c = [&q[..1000], &q[..448], &q[1000..]].concat();
+        }
+    }
+    Ok(inputs)
+}
+
 impl Work {
     fn inputs(self) -> Result<Inputs, String> {
         match self {
             Self::Control(c) => c.cell.inputs(c.seed),
+            Self::Confirmation(cell) => prescreen::confirmation_inputs(cell),
             Self::Gaps { evaluation, cell } => prescreen::inputs(evaluation, cell),
-            Self::SyntheticGaps => {
-                // Distribution shift from WK28's 5% cell. Replace every
-                // sixteenth candidate with a known single insertion.
-                let mut inputs = Cell {
-                    pairs: 8192,
-                    case: Case::Grouped {
-                        length: 2000,
-                        edit_bps: 500,
-                    },
-                }
-                .inputs(0x2303)?;
-                for (q, c) in inputs.0.iter_mut().step_by(16) {
-                    *c = [&q[..1000], &q[..448], &q[1000..]].concat();
-                }
-                Ok(inputs)
-            }
+            Self::SyntheticGaps => synthetic_overlap(500, 0x2303, true),
+            Self::OverlapConfirmation {
+                edit_bps,
+                seed,
+                insertion,
+            } => synthetic_overlap(edit_bps, seed, insertion),
             Self::Repeats => Ok(Inputs(
                 (0..256)
                     .map(|i| {
@@ -452,8 +494,13 @@ pub fn measure_hardware(
     recovery: &mut crate::cpu::CpuScorer,
     pipelines: &mut [crate::gpu::GpuScorer],
 ) -> Result<Vec<Value>, String> {
+    if study == Study::OverlapConfirmation
+        && [&*single, &*pool].map(crate::cpu::diagnostic::workers) != [1, 10]
+    {
+        return Err("overlap confirmation requires inline and ten workers".into());
+    }
     if study.matched() {
-        if study == Study::ExcessEvaluation
+        if study.excess()
             && [&*single, &*recovery, &*pool].map(crate::cpu::diagnostic::workers) != [1, 4, 10]
         {
             return Err("expected inline, four and ten workers".into());
@@ -521,11 +568,26 @@ pub fn measure(
     })
 }
 
-fn trials(
-    study: Study,
-    work: Work,
-    mut score: impl FnMut(Method, &Batch<'_>, schedule::Prepared<'_>) -> Result<schedule::Call, String>,
-) -> Result<Vec<Value>, String> {
+fn validate_work(study: Study, work: Work) -> Result<(), String> {
+    match (study, work) {
+        (Study::ExcessConfirmation, Work::Confirmation(cell))
+            if EXCESS_CONFIRMATION.contains(&cell) => {}
+        (Study::ExcessConfirmation, _) | (_, Work::Confirmation(_)) => {
+            return Err("wrong workload for excess confirmation".into());
+        }
+        (
+            Study::OverlapConfirmation,
+            Work::OverlapConfirmation {
+                edit_bps,
+                seed,
+                insertion,
+            },
+        ) if OVERLAP_CONFIRMATION.contains(&(edit_bps, seed, insertion)) => {}
+        (Study::OverlapConfirmation, _) | (_, Work::OverlapConfirmation { .. }) => {
+            return Err("wrong workload for overlap confirmation".into());
+        }
+        _ => {}
+    }
     if study == Study::ExcessEvaluation
         && !matches!(
             work,
@@ -543,6 +605,15 @@ fn trials(
     {
         return Err("wrong study for maize-gaps split".into());
     }
+    Ok(())
+}
+
+fn trials(
+    study: Study,
+    work: Work,
+    mut score: impl FnMut(Method, &Batch<'_>, schedule::Prepared<'_>) -> Result<schedule::Call, String>,
+) -> Result<Vec<Value>, String> {
+    validate_work(study, work)?;
     let inputs = work.inputs()?;
     let (batch, checksum) = inputs.prepare()?;
     let truth = score(Method::Single, &batch, schedule::Prepared::None)?.results;
@@ -561,7 +632,7 @@ fn trials(
         "type":"workload", "work":work, "checksum":checksum, "optimal_costs":costs
     })];
     #[cfg(all(feature = "gpu", feature = "wfa2"))]
-    if study == Study::ExcessEvaluation {
+    if study.excess() {
         let target: Vec<_> = batch
             .pairs
             .iter()
@@ -581,7 +652,7 @@ fn trials(
         use schedule::Prepared;
         let warm;
         let prepared = match method {
-            _ if study == Study::Overlap => Prepared::Overlap,
+            _ if study.overlap() => Prepared::Overlap,
             Method::WarmMasked | Method::WarmUnmasked => {
                 warm = reuse::Indexes::build(&batch, method == Method::WarmMasked);
                 Prepared::Index(&warm)
@@ -598,7 +669,7 @@ fn trials(
         let elapsed_ns = start.elapsed().as_nanos();
         for call in &calls {
             call.verify(&truth)?;
-            if matches!(study, Study::Overlap | Study::ExcessEvaluation) {
+            if study.overlap() || study.excess() {
                 call.verify_partition(method, &batch)?;
             }
         }
@@ -623,10 +694,14 @@ fn trials(
                 "type":"trial", "checksum":checksum, "method":method, "trial":trial,
                 "position":position, "elapsed_ns":elapsed_ns, "calls":calls
             });
-            if matches!(study, Study::Overlap | Study::ExcessEvaluation) {
+            if study.overlap() || study.excess() || study == Study::SelectiveScreenEvaluation {
                 row["verified"] = json!(true);
             }
-            if study == Study::ExcessEvaluation {
+            if matches!(
+                study,
+                Study::OverlapConfirmation | Study::SelectiveScreenEvaluation
+            ) || study.excess()
+            {
                 row["raw_miss_ids"] = json!(calls[0].raw_miss_ids());
             }
             records.push(row);
@@ -642,6 +717,118 @@ fn trials(
         records.push(diagnostic);
     }
     Ok(records)
+}
+
+#[test]
+fn confirmation_work_is_exclusive() {
+    use Study::{ExcessConfirmation, ExcessEvaluation, Overlap, OverlapConfirmation};
+    assert_eq!(ExcessConfirmation.methods(), ExcessEvaluation.methods());
+    assert_eq!(OverlapConfirmation.methods(), Overlap.methods());
+    assert!(ExcessConfirmation.matched() && OverlapConfirmation.shared_recovery());
+    assert_eq!(
+        json!(plan(ExcessConfirmation)),
+        json!([{"confirmation":"mixed"}, {"confirmation":"gap_6001_10000"}])
+    );
+    let studies = [
+        OverlapConfirmation,
+        ExcessConfirmation,
+        Overlap,
+        ExcessEvaluation,
+    ];
+    for study in studies {
+        for work in plan(study) {
+            assert!(validate_work(study, work).is_ok());
+            for other in studies {
+                if other != study {
+                    assert!(validate_work(other, work).is_err());
+                }
+            }
+        }
+    }
+    assert!(validate_work(ExcessConfirmation, Work::Confirmation("ordinary")).is_err());
+    let stale = Work::OverlapConfirmation {
+        edit_bps: 500,
+        seed: 0x2303,
+        insertion: true,
+    };
+    assert!(validate_work(OverlapConfirmation, stale).is_err());
+}
+
+/// Emit synthetic oracle fixtures for tools/test_wk29_overlap.py. No benchmark
+/// runner, GPU, clocks, or external inputs.
+#[cfg(all(test, feature = "wfa2"))]
+#[test]
+#[ignore = "regenerate the four WK29 synthetic oracle fixtures"]
+fn overlap_confirmation_oracles() {
+    let mut cpu = crate::cpu::CpuScorer::new(1).unwrap();
+    for work in plan(Study::OverlapConfirmation) {
+        let inputs = work.inputs().unwrap();
+        let (batch, checksum) = inputs.prepare().unwrap();
+        let gaps = matches!(
+            work,
+            Work::OverlapConfirmation {
+                insertion: true,
+                ..
+            }
+        );
+        let results = cpu.score(&batch).unwrap();
+        assert_eq!(results.len(), 8192);
+        let costs: Vec<_> = results
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                assert_eq!(r.id as usize, i);
+                let Score::Complete(cost) = r.score else {
+                    panic!("incomplete oracle")
+                };
+                let bypass = gaps && i % 16 == 0;
+                assert_eq!(batch.pairs[i].length_exceeds(capacity::CONTROL), bypass);
+                if bypass {
+                    assert_eq!(cost, 449);
+                }
+                cost
+            })
+            .collect();
+        println!(
+            "{}",
+            json!({
+                "type":"workload", "work":work, "checksum":checksum, "optimal_costs":costs
+            })
+        );
+    }
+}
+
+#[cfg(all(test, feature = "wfa2"))]
+#[test]
+#[ignore = "untimed WK29 oracle; requires independent external TSVs and the frozen protocol"]
+fn wk29_gap_oracles() {
+    use crate::cpu::{CpuScorer, diagnostic::excess_initial};
+    let mut single = CpuScorer::new(1).unwrap();
+    let mut pool = CpuScorer::new(10).unwrap();
+    for work in plan(Study::ExcessConfirmation) {
+        let inputs = work.inputs().unwrap();
+        let (batch, checksum) = inputs.prepare().unwrap();
+        let reference = single.score(&batch).unwrap();
+        assert_eq!(
+            reference,
+            excess_initial(&mut pool, &batch, None, Instant::now()).unwrap()
+        );
+        let costs: Vec<_> = reference
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                assert_eq!(r.id as usize, i);
+                let Score::Complete(c) = r.score else {
+                    panic!("incomplete inline oracle")
+                };
+                c
+            })
+            .collect();
+        println!(
+            "{}",
+            json!({"work":work, "checksum":checksum, "optimal_costs":costs})
+        );
+    }
 }
 
 #[cfg(all(test, feature = "wfa2"))]
