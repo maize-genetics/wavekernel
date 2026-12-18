@@ -20,6 +20,7 @@ const HELP: &str = concat!(
        wavekernel bench --selection [--parity-verified]
        wavekernel bench --packed-limits [--parity-verified]
        wavekernel bench --metal-variance [--parity-verified]
+       wavekernel bench (--sweet-spot | --sweet-spot-full) (1 | 2) [--parity-verified]
        wavekernel bench (--progressive | --similarity | --hybrid) [--parity-verified]
        wavekernel bench --prescreen [--parity-verified [--evaluation]]
 
@@ -44,6 +45,8 @@ Benchmarks write JSON Lines to stdout.
   --selection        Evaluate frozen routing against three fixed backends on M5
   --packed-limits    Compare bytes and two-bit DNA at four bounds vs ten workers
   --metal-variance   Pair initial and sustained controls with 60 s of Metal load
+  --sweet-spot       Screen 138 synthetic workloads, round 1 or 2, CPU vs Metal
+  --sweet-spot-full  Include all 196 workloads (very high runtime and memory use)
   --progressive      Compare 64/128/288 restarts against fixed bounds and WFA2
   --similarity       Compare length and sampled-match grouping before scoring
   --hybrid           Compare sequential and concurrent CPU/Metal splits

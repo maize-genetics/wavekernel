@@ -84,6 +84,10 @@ experiment does not change all-score behavior.
 
 ## Benchmarks
 
+See [Experiment 1](docs/poc/experiment-1/README.md) for the synthetic
+CPU/GPU crossover heatmap and `bench --sweet-spot` reproduction steps.
+This is separate from the original frozen benchmark plans.
+
 Check the [WK07 report format and comparison rule](docs/handoffs/WK07.md)
 headlessly. After parity passes, run a smoke check on Apple silicon:
 

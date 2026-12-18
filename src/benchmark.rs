@@ -6,7 +6,8 @@ use std::{
 use wavekernel::bench::{
     self, Source,
     adaptive::{self, Study},
-    capacity, controls, crossover, extension, groups, profile, selection, stream, widths,
+    capacity, controls, crossover, extension, groups, profile, selection, stream, sweet_spot,
+    widths,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -24,6 +25,7 @@ enum Mode {
     Selection,
     PackedLimits,
     MetalVariance,
+    SweetSpot { round: usize, full: bool },
     Adaptive(Study),
 }
 
@@ -69,6 +71,17 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             "--selection" if mode.is_none() => mode = Some(Mode::Selection),
             "--packed-limits" if mode.is_none() => mode = Some(Mode::PackedLimits),
             "--metal-variance" if mode.is_none() => mode = Some(Mode::MetalVariance),
+            flag @ ("--sweet-spot" | "--sweet-spot-full") if mode.is_none() => {
+                let round = match args.next()?.to_str()? {
+                    "1" => 1,
+                    "2" => 2,
+                    _ => return None,
+                };
+                mode = Some(Mode::SweetSpot {
+                    round,
+                    full: flag == "--sweet-spot-full",
+                });
+            }
             "--progressive" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Progressive)),
             "--similarity" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Similarity)),
             "--hybrid" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Hybrid)),
@@ -96,6 +109,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             | Mode::Selection
             | Mode::PackedLimits
             | Mode::MetalVariance
+            | Mode::SweetSpot { .. }
             | Mode::Adaptive(_)
     ) && workers.is_some()
     {
@@ -178,7 +192,22 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         header["encoding"] = json!("byte");
         header["profiling"] = json!(false);
     }
-    if let Mode::Adaptive(study) = config.mode {
+    if let Mode::SweetSpot { round, full } = config.mode {
+        header["schema"] = json!("wavekernel-sweet-spot-v1");
+        header["mode"] = json!("sweet_spot");
+        header["round"] = json!(round);
+        header["full"] = json!(full);
+        header["seed"] = json!(sweet_spot::SEEDS[round - 1]);
+        header["methods"] = json!(sweet_spot::METHODS);
+        header["workers"] = json!([4, 10]);
+        header["engine_workers"] =
+            json!({"single":1,"pool":[4,10],"metal_recovery":crossover::RECOVERY});
+        header["timing"] = json!("paired_host_end_to_end");
+        header["warmups"] = json!(2);
+        header["encoding"] = json!("two_bit");
+        header["lanes"] = json!(widths::CONTROL);
+        header["pairs_per_workgroup"] = json!(1);
+    } else if let Mode::Adaptive(study) = config.mode {
         header["schema"] = json!("wavekernel-adaptive-v1");
         header["mode"] = json!(study);
         header["methods"] = json!(study.methods());
@@ -280,7 +309,11 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
             println!("{header}");
             if matches!(
                 config.mode,
-                Mode::Selection | Mode::PackedLimits | Mode::MetalVariance | Mode::Adaptive(_)
+                Mode::Selection
+                    | Mode::PackedLimits
+                    | Mode::MetalVariance
+                    | Mode::Adaptive(_)
+                    | Mode::SweetSpot { .. }
             ) {
                 println!("{}", json!({"type":"unavailable","reason":reason}));
             } else if config.mode == Mode::Crossover {
@@ -703,6 +736,10 @@ mod hardware {
             }
             .map_err(|e| e.to_string())?;
             ExactScorer::with_gpu(gpu, crossover::RECOVERY)
+        } else if matches!(config.mode, Mode::SweetSpot { .. }) {
+            let gpu = GpuScorer::with_extension_limit(extension::Extension::TwoBit, 288)
+                .map_err(|e| e.to_string())?;
+            ExactScorer::with_gpu(gpu, crossover::RECOVERY)
         } else if matches!(config.mode, Mode::Crossover | Mode::Selection) {
             let gpu = match GpuScorer::with_extension(extension::Extension::TwoBit) {
                 Ok(gpu) => gpu,
@@ -754,6 +791,44 @@ mod hardware {
             variants: Vec::new(),
         };
         let eligible = config.verified && env!("WK_PROFILE") == "release";
+        if let Mode::SweetSpot { round, full } = config.mode {
+            let gpu = GpuScorer::with_extension_limit(extension::Extension::TwoBit, 128)
+                .map_err(|e| e.to_string())?;
+            if gpu.adapter_info() != info {
+                return Err("GPU configurations use different devices".into());
+            }
+            engines
+                .variants
+                .push(ExactScorer::with_gpu(gpu, crossover::RECOVERY).map_err(|e| e.to_string())?);
+            engines
+                .other_pools
+                .push((10, CpuScorer::new(10).map_err(|e| e.to_string())?));
+            header.as_object_mut().unwrap().remove("score_limit");
+            header["limits"] = json!([128, 288]);
+            controls_run::session(header, false)?;
+            println!("{header}");
+            println!("{}", controls_run::telemetry("ordinary", "before"));
+            let mut cells = sweet_spot::plan();
+            if round == 2 {
+                cells.reverse();
+            }
+            for cell in cells {
+                if !full && let Some(reason) = sweet_spot::deferred(cell) {
+                    println!("{}", json!({"type":"deferred","cell":cell,"reason":reason}));
+                    continue;
+                }
+                match sweet_spot::measure(&mut engines, cell, sweet_spot::SEEDS[round - 1]) {
+                    Ok(row) => println!("{row}"),
+                    Err(reason) => {
+                        println!("{}", json!({"type":"error","cell":cell,"reason":reason}));
+                        eprintln!("{reason}");
+                        return Ok(false);
+                    }
+                }
+            }
+            println!("{}", controls_run::telemetry("ordinary", "after"));
+            return Ok(true);
+        }
         if matches!(config.mode, Mode::PackedLimits | Mode::MetalVariance) {
             return controls_run::execute(&mut engines, header, config.mode == Mode::MetalVariance);
         }

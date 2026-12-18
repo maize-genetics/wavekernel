@@ -10,6 +10,7 @@ pub mod profile;
 pub mod selection;
 pub mod stream;
 mod sweep;
+pub mod sweet_spot;
 pub mod widths;
 mod workload;
 
