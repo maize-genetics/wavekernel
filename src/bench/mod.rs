@@ -9,6 +9,7 @@ pub mod groups;
 pub mod profile;
 pub mod selection;
 pub mod stream;
+pub mod structural;
 mod sweep;
 pub mod sweet_spot;
 pub mod widths;

@@ -21,6 +21,7 @@ const HELP: &str = concat!(
        wavekernel bench --packed-limits [--parity-verified]
        wavekernel bench --metal-variance [--parity-verified]
        wavekernel bench (--sweet-spot | --sweet-spot-full) (1 | 2) [--parity-verified]
+       wavekernel bench (--structural | --structural-50k) (1 | 2) [--parity-verified]
        wavekernel bench (--progressive | --similarity | --hybrid) [--parity-verified]
        wavekernel bench --prescreen [--parity-verified [--evaluation]]
 
@@ -47,6 +48,8 @@ Benchmarks write JSON Lines to stdout.
   --metal-variance   Pair initial and sustained controls with 60 s of Metal load
   --sweet-spot       Screen 138 synthetic workloads, round 1 or 2, CPU vs Metal
   --sweet-spot-full  Include all 196 workloads (very high runtime and memory use)
+  --structural R     Measure long insertions and deletions, pilot round 1 or 2
+  --structural-50k R Test seven insertion sizes at 1% background, 50,000 pairs each
   --progressive      Compare 64/128/288 restarts against fixed bounds and WFA2
   --similarity       Compare length and sampled-match grouping before scoring
   --hybrid           Compare sequential and concurrent CPU/Metal splits

@@ -6,8 +6,8 @@ use std::{
 use wavekernel::bench::{
     self, Source,
     adaptive::{self, Study},
-    capacity, controls, crossover, extension, groups, profile, selection, stream, sweet_spot,
-    widths,
+    capacity, controls, crossover, extension, groups, profile, selection, stream, structural,
+    sweet_spot, widths,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -26,6 +26,7 @@ enum Mode {
     PackedLimits,
     MetalVariance,
     SweetSpot { round: usize, full: bool },
+    Structural { round: usize, large: bool },
     Adaptive(Study),
 }
 
@@ -47,6 +48,14 @@ impl Options {
             Mode::AsyncBatches => stream::plan(),
             _ => bench::plan(self.source, self.mode == Mode::Full),
         }
+    }
+}
+
+fn experiment_round(arg: OsString) -> Option<usize> {
+    match arg.to_str()? {
+        "1" => Some(1),
+        "2" => Some(2),
+        _ => None,
     }
 }
 
@@ -72,14 +81,15 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             "--packed-limits" if mode.is_none() => mode = Some(Mode::PackedLimits),
             "--metal-variance" if mode.is_none() => mode = Some(Mode::MetalVariance),
             flag @ ("--sweet-spot" | "--sweet-spot-full") if mode.is_none() => {
-                let round = match args.next()?.to_str()? {
-                    "1" => 1,
-                    "2" => 2,
-                    _ => return None,
-                };
                 mode = Some(Mode::SweetSpot {
-                    round,
+                    round: experiment_round(args.next()?)?,
                     full: flag == "--sweet-spot-full",
+                });
+            }
+            flag @ ("--structural" | "--structural-50k") if mode.is_none() => {
+                mode = Some(Mode::Structural {
+                    round: experiment_round(args.next()?)?,
+                    large: flag == "--structural-50k",
                 });
             }
             "--progressive" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Progressive)),
@@ -110,6 +120,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             | Mode::PackedLimits
             | Mode::MetalVariance
             | Mode::SweetSpot { .. }
+            | Mode::Structural { .. }
             | Mode::Adaptive(_)
     ) && workers.is_some()
     {
@@ -118,7 +129,11 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
     let workers = workers.unwrap_or(
         if matches!(
             mode,
-            Mode::Selection | Mode::PackedLimits | Mode::MetalVariance | Mode::Adaptive(_)
+            Mode::Selection
+                | Mode::PackedLimits
+                | Mode::MetalVariance
+                | Mode::Structural { .. }
+                | Mode::Adaptive(_)
         ) {
             selection::WORKERS
         } else {
@@ -205,6 +220,19 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         header["timing"] = json!("paired_host_end_to_end");
         header["warmups"] = json!(2);
         header["encoding"] = json!("two_bit");
+        header["lanes"] = json!(widths::CONTROL);
+        header["pairs_per_workgroup"] = json!(1);
+    } else if let Mode::Structural { round, large } = config.mode {
+        header["schema"] = json!("wavekernel-structural-v1");
+        header["mode"] = json!("structural");
+        header["source"] = json!("synthetic_and_b73_development_segments");
+        header["round"] = json!(round);
+        header["large"] = json!(large);
+        header["seed"] = json!(structural::SEEDS[round - 1]);
+        header["backbone_bp"] = json!(structural::BACKBONE);
+        header["timing"] = json!("paired_host_end_to_end");
+        header["engine_workers"]["metal_recovery"] = json!(crossover::RECOVERY);
+        header["warmups"] = json!(2);
         header["lanes"] = json!(widths::CONTROL);
         header["pairs_per_workgroup"] = json!(1);
     } else if let Mode::Adaptive(study) = config.mode {
@@ -312,8 +340,9 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
                 Mode::Selection
                     | Mode::PackedLimits
                     | Mode::MetalVariance
-                    | Mode::Adaptive(_)
                     | Mode::SweetSpot { .. }
+                    | Mode::Structural { .. }
+                    | Mode::Adaptive(_)
             ) {
                 println!("{}", json!({"type":"unavailable","reason":reason}));
             } else if config.mode == Mode::Crossover {
@@ -728,7 +757,11 @@ mod hardware {
             return adaptive_run::execute(study, header, single, pool);
         }
         let start = Instant::now();
-        let metal = if matches!(config.mode, Mode::PackedLimits | Mode::MetalVariance) {
+        let controls_mode = matches!(
+            config.mode,
+            Mode::PackedLimits | Mode::MetalVariance | Mode::Structural { .. }
+        );
+        let metal = if controls_mode {
             let gpu = if config.mode == Mode::PackedLimits {
                 GpuScorer::with_extension_limit(extension::Extension::Byte, capacity::LIMITS[0])
             } else {
@@ -829,8 +862,8 @@ mod hardware {
             println!("{}", controls_run::telemetry("ordinary", "after"));
             return Ok(true);
         }
-        if matches!(config.mode, Mode::PackedLimits | Mode::MetalVariance) {
-            return controls_run::execute(&mut engines, header, config.mode == Mode::MetalVariance);
+        if controls_mode {
+            return controls_run::execute(&mut engines, header, config.mode);
         }
         if config.mode == Mode::Crossover {
             return run_crossover(&mut engines, header, eligible);
