@@ -175,12 +175,14 @@ cargo fmt --check
 git diff --check
 ```
 
-**Next gate, not frozen:** compare the P4 unmasked rebuild candidate
-against intact WFA2, P3 `cap640` and exact reduction on these development
-inputs first. Only strict IDs 11 and 12 and short IDs 17, 22 and 23 even
-meet the length gate. Strict IDs 6, 9 and 10 alone took 65.0% of score
-time and bypass it. Eligibility is not a measured win. Budget the real
-tail before committing to two rested rounds. Then add this manifest to
+**Follow-up:** the [matched development comparison](P6-comparison.md)
+found no >5% wins against intact WFA2 for P3 `cap640`, exact reduction or
+P4 unmasked on either panel. Only strict IDs 11 and 12 and short IDs 17,
+22 and 23 met the length gate. Strict IDs 6, 9 and 10 alone took 65.0%
+of pilot score time and bypassed it. Keep the confirmation panel unfrozen.
+
+**If confirmation proceeds:** budget the real tail before committing to
+two rested rounds. Add this manifest to
 the prior ledger, choose a new salt, freeze the candidate, binary, timing
 plan and fresh chr5–6 inputs, drawing 64 mixed first and up to 16 each
 long-difference, repeat-rich and compensating challenges separately.

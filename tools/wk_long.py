@@ -118,10 +118,10 @@ def metadata(out, path, schema="wk-long-dev-1", *, extra_paths=()):
 
 
 def expired(signum, frame):
-    raise TimeoutError("60 s process budget exceeded")
+    raise TimeoutError("process budget exceeded")
 
 
-def launch(out, cmd, compact_records=None, *, invocation=None, stdin=None):
+def launch(out, cmd, compact_records=None, *, invocation=None, stdin=None, timeout=TIMEOUT):
     # wait4 reports this child, not the cumulative peak of Cargo and earlier workers.
     name = "-".join(cmd)
     raw, log = out / (name + ".jsonl"), out / (name + ".log")
@@ -130,7 +130,7 @@ def launch(out, cmd, compact_records=None, *, invocation=None, stdin=None):
         with subprocess.Popen(invocation or [out / "wk_long", *cmd], stdin=stdin,
                               stdout=stdout, stderr=stderr) as proc:
             old = signal.signal(signal.SIGALRM, expired)
-            signal.alarm(TIMEOUT)
+            signal.alarm(timeout)
             try:
                 _, status, usage = os.wait4(proc.pid, 0)
                 proc.returncode = os.waitstatus_to_exitcode(status)

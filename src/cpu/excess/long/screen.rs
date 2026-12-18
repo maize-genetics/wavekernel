@@ -1,4 +1,4 @@
-//! P4 synthetic trials. All routes score the intact pair via P3 controls.
+//! P4 synthetic and P6 development trials using the same P3 controls.
 use super::*;
 use crate::bench::adaptive::long_screen::{Cache, Evidence};
 
@@ -94,11 +94,12 @@ fn measure() {
             measure_panel(panel, true);
         }
     } else {
-        measure_panel(&input, false);
+        // P6 uses the four P4 comparison arms, without the exploratory masks.
+        measure_panel(&input, input.starts_with("maize-dev-"));
     }
 }
 
-fn measure_panel(input: &str, confirmation: bool) {
+fn measure_panel(input: &str, comparison_only: bool) {
     let mut lines = input.lines();
     let mode = lines.next().unwrap();
     let pairs: Vec<_> = lines
@@ -116,14 +117,14 @@ fn measure_panel(input: &str, confirmation: bool) {
         .score(&Batch::new(pairs.clone()).unwrap())
         .unwrap();
     let mut methods = vec![Plain, Length, Reduction, Unmasked];
-    if !confirmation {
+    if !comparison_only {
         methods.push(Masked);
     }
     let batches = if mode == "reuse" || mode.ends_with("-reuse") {
         assert_eq!(pairs.len(), 64);
         assert!(pairs.iter().all(|p| p.candidate() == pairs[0].candidate()));
         methods.push(ReuseUnmasked);
-        if !confirmation {
+        if !comparison_only {
             methods.push(ReuseMasked);
         }
         [0, 1, 4, 16, 64]

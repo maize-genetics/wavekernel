@@ -109,9 +109,15 @@ def residual(q, c):
     return p3.trim(*sorted((q, c), key=len, reverse=True))
 
 
-def trace(pair, arm, i, cost, evidence, backend):
-    _, q, c = pair
-    screened = arm not in ARMS[:3] and eligible(pair)
+def dimensions(pair):
+    ident, q, c = pair
+    a, b = sorted((q, c), key=len, reverse=True)
+    return [ident, len(q), len(c), len(residual(q, c)[1]), a.startswith(b)]
+
+
+def trace(shape, arm, i, cost, evidence, backend):
+    ident, nq, nc, trimmed, prefix = shape
+    screened = arm not in ARMS[:3] and 2000 <= abs(nq-nc) <= 10000
     decision = evidence["decision"]
     build, scan = evidence["build_ns"], evidence["scan_ns"]
     check(all(type(v) is int and v >= 0 for k, v in evidence.items() if k != "decision"),
@@ -122,8 +128,8 @@ def trace(pair, arm, i, cost, evidence, backend):
         r, s, n = (evidence[k] for k in ("reference", "query", "chain"))
         check((build > 0) == (arm not in REUSE or i == 0)
               and 0 <= n <= min(r, s) <= max(r, s) <= 4097
-              and 0 <= evidence["covered"] <= min(len(q), 21*n)
-              and evidence["shift"] <= len(q)+len(c)
+              and 0 <= evidence["covered"] <= min(nq, 21*n)
+              and evidence["shift"] <= nq+nc
               and evidence["index_bytes"] <= 2**20
               and (evidence["index_bytes"] > 0) == (r <= 4096)
               and (scan > 0 or r > 4096)
@@ -140,8 +146,8 @@ def trace(pair, arm, i, cost, evidence, backend):
                   "unrecognized screen status")
     method = ("reduce" if arm == "reduction" else
               "wfa2" if arm == "plain" or decision == "skip" else "cap640")
-    trimmed = residual(q, c) if method == "reduce" else None
-    return build + scan + p3.trace_check(method, pair, cost, backend, residual_pair=trimmed)
+    shorter = trimmed if method == "reduce" else min(nq, nc)
+    return build + scan + p3.trace_sizes(method, ident, nq, nc, shorter, prefix, cost, backend)
 
 
 def audit(meta, name, run):
@@ -152,14 +158,18 @@ def audit(meta, name, run):
 
 
 def audit_panel(meta, name, records, inputs, arms, mode, digest):
+    return audit_dimensions(meta, name, records, list(map(dimensions, inputs)), arms, mode, digest)
+
+
+def audit_dimensions(meta, name, records, inputs, arms, mode, digest):
     h, *rows = records
     check(h["mode"] == mode and h["unit"] == "ns" and h["workers"] == 1 and h["arms"] == arms
           and h["wfa2"] == "2.3.5" and h["rustc"] == meta["rustc"] and positive(h["setup"])
           and h["input_sha256"] == digest, "wrong configuration or input")
     check(len(h["oracle"]) == len(inputs), "missing oracle")
-    for (ident, q, c), (got, cost) in zip(inputs, h["oracle"]):
-        d = abs(len(q)-len(c))
-        check(got == ident and type(cost) is int and d + int(d > 0) <= cost <= max(len(q), len(c))+1,
+    for (ident, nq, nc, _, _), (got, cost) in zip(inputs, h["oracle"]):
+        d = abs(nq-nc)
+        check(got == ident and type(cost) is int and d + int(d > 0) <= cost <= max(nq, nc)+1,
               "wrong oracle")
     trials = [12] if name == "stress" else list(range(13))
     check(len(rows) == len(trials)*len(arms), "incomplete trials")

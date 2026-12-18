@@ -104,7 +104,7 @@ def patch_bytes(extra=()):
 
 
 def prepare(out, *, extra=(), schema=SCHEMA, worker=ARGS, seed=SEED, cases=CASES, panels=PANELS,
-            build=BUILD):
+            build=BUILD, timeout=wk.TIMEOUT):
     from run_gap_range import output
     patch = patch_bytes(extra)
     (out / "source.patch").write_bytes(patch)
@@ -116,15 +116,16 @@ def prepare(out, *, extra=(), schema=SCHEMA, worker=ARGS, seed=SEED, cases=CASES
     check(patch_bytes(extra) == patch, "source changed during build")
     return dict(schema=schema, build=build, command=sys.argv, worker=worker, host=wk.host_info(),
                 revision=output("git", "rev-parse", "HEAD"), rustc=output("rustc", "-V"),
-                started_ns=time.time_ns(), timeout_s=wk.TIMEOUT, limit_bytes=wk.LIMIT,
+                started_ns=time.time_ns(), timeout_s=timeout, limit_bytes=wk.LIMIT,
                 files={f: sha((out/f).read_bytes()) for f in ("source.patch", "Cargo.lock", "worker")},
                 seed=seed, cases=cases, panels=panels)
 
 
-def header(meta, schema, *, worker=ARGS, seed=SEED, cases=CASES, panels=PANELS, build=BUILD):
+def header(meta, schema, *, worker=ARGS, seed=SEED, cases=CASES, panels=PANELS, build=BUILD,
+           timeout=wk.TIMEOUT):
     check(meta["schema"] == schema and meta["build"] == build and meta["worker"] == worker
           and meta["seed"] == seed and wk.encode(meta["cases"]) == wk.encode(cases)
-          and meta["panels"] == panels and meta["timeout_s"] == wk.TIMEOUT
+          and meta["panels"] == panels and meta["timeout_s"] == timeout
           and meta["limit_bytes"] == wk.LIMIT and meta["host"]["os"] and meta["host"]["power"]
           and meta["command"] and meta["rustc"] and positive(meta["started_ns"])
           and re.fullmatch("[0-9a-f]{40}", meta["revision"])
@@ -156,34 +157,38 @@ def trim(a, b):
 
 def trace_check(arm, pair, cost, t, *, residual_pair=None):
     ident, q, c = pair
-    n, m = max(len(q), len(c)), min(len(q), len(c))
-    d = n-m
     a, b = (q, c) if len(q) >= len(c) else (c, q)
-    pre = arm in ("reduce", "trim", "trim640")
-    if pre:
+    if arm in ("reduce", "trim", "trim640"):
         a, b = residual_pair if residual_pair is not None else trimmed(ident//2)
-    residual = [len(b), len(a)] if len(q) < len(c) else [len(a), len(b)]
+    return trace_sizes(arm, ident, len(q), len(c), len(b), a.startswith(b), cost, t)
+
+
+def trace_sizes(arm, ident, nq, nc, shorter, prefix, cost, t):
+    """Replay backend work from lengths, including for non-distributable inputs."""
+    n, d = max(nq, nc), abs(nq-nc)
+    pre = arm in ("reduce", "trim", "trim640")
+    residual = [shorter, shorter+d] if nq < nc else [shorter+d, shorter]
     minimum = 6001 if arm.endswith("6001") else 2000
     ceiling = 14000 if arm.startswith("old") else 100000
     attempt = arm not in ("wfa2", "trim", "reduce") and minimum <= d <= 10000 and n <= ceiling
     capped = arm.endswith("640")
     route = "wfa2"
     size = cells = 0
-    if pre and not b:
+    if pre and not shorter:
         route, residual = "direct", [0, 0]
     elif arm == "reduce" and t["route"] == "certified":
         check(d >= 50, "invalid certificate")
         route, residual = "certified", [0, 0]
     elif attempt:
         e = cost-d
-        bound = min(len(b)+1, 640) if capped else len(b)+1
+        bound = min(shorter+1, 640) if capped else shorter+1
         route = "restart" if e > bound else "excess"
         check(capped or route != "restart", "uncapped exhaustion")
-        if not a.startswith(b):
+        if not prefix:
             size = 24*(d + 2*(bound//2) + 3)
             layers = min(e, bound)
             cells = layers*(d + bound//2 + 1) + layers*layers//4
-    wfa = [len(q), len(c)] if route == "restart" else residual if route == "wfa2" else [0, 0]
+    wfa = [nq, nc] if route == "restart" else residual if route == "wfa2" else [0, 0]
     check(t["route"] == route and t["residual"] == residual and t["wfa_input"] == wfa,
           f"incorrect route or recovery: {arm}, {ident}")
     check(t["bytes"] == size and t["cells"] == cells, "wrong allocation or work")
@@ -201,10 +206,10 @@ def audit(meta, cmd, run, scores):
     check(elapsed <= run["wall_ns"], "invalid wall time")
 
 
-def budget(run):
+def budget(run, timeout=wk.TIMEOUT):
     check(wk.digest(run["raw_sha256"]) and positive(run["peak_bytes"])
           and run["peak_bytes"] <= wk.LIMIT and positive(run["wall_ns"])
-          and run["wall_ns"] <= wk.TIMEOUT*10**9, "process budget")
+          and run["wall_ns"] <= timeout*10**9, "process budget")
 
 
 def audit_panel(meta, records, scores, mode, inputs, digest, arms, trace):
