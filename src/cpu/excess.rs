@@ -7,7 +7,7 @@ pub(crate) mod p3;
 #[cfg(test)]
 mod tiled;
 
-// Restrict the experiment to the measured regime, never to IDs or known scores.
+// Shared length-only admission for public policies and benchmark arms.
 pub(crate) fn eligible(pair: &Pair<'_>) -> bool {
     in_range(pair, 6001)
 }
@@ -22,16 +22,20 @@ pub(super) fn in_range(pair: &Pair<'_>, minimum: usize) -> bool {
 }
 
 pub(super) fn score(pair: &Pair<'_>) -> Result<PairResult, CpuError> {
-    routed(pair, eligible(pair))
+    routed(pair, eligible(pair), score_on_worker)
 }
 
 pub(super) fn score_expanded(pair: &Pair<'_>) -> Result<PairResult, CpuError> {
-    routed(pair, expanded(pair))
+    routed(pair, expanded(pair), score_on_worker)
 }
 
-fn routed(pair: &Pair<'_>, use_excess: bool) -> Result<PairResult, CpuError> {
+pub(super) fn routed(
+    pair: &Pair<'_>,
+    use_excess: bool,
+    wfa2: impl FnOnce(&Pair<'_>) -> Result<PairResult, CpuError>,
+) -> Result<PairResult, CpuError> {
     if !use_excess {
-        return score_on_worker(pair);
+        return wfa2(pair);
     }
     Ok(PairResult {
         id: pair.id(),

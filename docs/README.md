@@ -4,16 +4,17 @@
 
 ## Choosing a backend
 
-Start with the [Apple M5 recommendation](poc/wavekernel-phase-2.md).
-The results depend on the workload and CPU worker count. The
+For Rust callers, start with the [CPU policy and ranking examples](handoffs/epic4-p4.md).
+For the M5, see the [Phase 3 decisions](poc/wavekernel-phase-3.md) and
+[Phase 2 guidance](poc/wavekernel-phase-2.md) for other workloads. The
 [controlled experiments](poc/README.md) isolate batch size, edit rate,
 gap size and preprocessing.
 
-For long maize windows, read the [original prescreen](handoffs/maize-prescreen.md)
-alongside the [worker-matched length bypass pilot](handoffs/length-bypass.md).
-The pilot used development data; a rested regression comparison is pending.
-The [prescreen assignment](handoffs/wavekernel-prescreen-handoff.md) describes
-the remaining experiments.
+For long mixed maize windows, [WK29](handoffs/WK29.md) confirmed the
+6,001 bp CPU cutoff. [Epic 4 P1](handoffs/epic4-p1.md) extended it to
+2,000 bp on independent regions at four and ten workers. The
+[original prescreen](handoffs/maize-prescreen.md) and [worker-matched
+length bypass pilot](handoffs/length-bypass.md) cover earlier GPU experiments.
 
 ## Checking correctness and reproducing results
 

@@ -1,4 +1,4 @@
-//! Exact CPU reference. Build once and reuse across batches.
+//! Exact CPU scoring (`wfa2` feature). Build once and reuse across batches.
 
 use crate::{Batch, BatchError, Pair, PairResult, Score};
 use biodiff_wfa2_sys as wfa;
@@ -146,7 +146,35 @@ fn score_on_worker(pair: &Pair) -> Result<PairResult, CpuError> {
     })
 }
 
+/// Explicit, per-call selection between exact CPU algorithms. Both excess
+/// policies use the uncapped scalar wavefront on intact pairs in range and
+/// WFA2 otherwise. The cutoffs were measured on mixed maize batches on an
+/// Apple M5; they are not speed guarantees for other inputs or hardware.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CpuPolicy {
+    /// Plain WFA2 for every pair, as in [`CpuScorer::score`].
+    Wfa2,
+    /// Absolute length difference 6,001–10,000, both lengths ≤14,000 (WK29).
+    Excess6001,
+    /// Absolute length difference 2,000–10,000, both lengths ≤14,000 (Epic 4 P1).
+    Excess2000,
+}
+
+impl CpuPolicy {
+    /// Whether this pair would use the excess wavefront. Only lengths matter;
+    /// callers can count assignments without scoring or inspecting the bases.
+    pub fn uses_excess(self, pair: &Pair<'_>) -> bool {
+        match self {
+            Self::Wfa2 => false,
+            Self::Excess6001 => excess::eligible(pair),
+            Self::Excess2000 => excess::in_range(pair, 2000),
+        }
+    }
+}
+
 /// One worker runs inline. Larger counts use a private, reusable Rayon pool.
+/// Each scorer owns its resources; keep it on the creating thread and use
+/// `&mut self` for one synchronous call at a time. No input is retained.
 pub struct CpuScorer(Execution);
 
 impl CpuScorer {
@@ -164,13 +192,42 @@ impl CpuScorer {
         Ok(Self(Execution::Parallel(pool)))
     }
 
-    /// Return complete costs in batch order or propagate a worker failure.
+    /// Return complete WFA2 costs in batch order or propagate a worker failure.
     pub fn score(&mut self, batch: &Batch) -> Result<Vec<PairResult>, BatchError<CpuError>> {
+        self.score_with_policy(batch, CpuPolicy::Wfa2)
+    }
+
+    /// Score a borrowed batch with this call's policy. Returns only
+    /// [`Score::Complete`] in input order (an empty vector for an empty batch).
+    /// An error aborts the whole batch. The owned results outlive the input.
+    ///
+    /// ```
+    /// use wavekernel::{Batch, Pair, Score, cpu::{CpuPolicy, CpuScorer}};
+    ///
+    /// let mut cpu = CpuScorer::new(2)?;
+    /// let long = vec![b'A'; 2001];
+    /// let batch = Batch::new(vec![Pair::new(17, b"A", &long)?])?;
+    /// let scores = cpu.score_with_policy(&batch, CpuPolicy::Excess2000)?;
+    /// assert_eq!(scores[0].score, Score::Complete(2001));
+    /// assert_eq!(scores, cpu.score(&batch)?);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn score_with_policy(
+        &mut self,
+        batch: &Batch<'_>,
+        policy: CpuPolicy,
+    ) -> Result<Vec<PairResult>, BatchError<CpuError>> {
         batch.score_with(|pairs| match &mut self.0 {
-            Execution::Serial(aligner) => pairs.iter().map(|p| aligner.align(p)).collect(),
-            Execution::Parallel(pool) => {
-                pool.install(|| pairs.par_iter().map(score_on_worker).collect())
-            }
+            Execution::Serial(aligner) => pairs
+                .iter()
+                .map(|p| excess::routed(p, policy.uses_excess(p), |pair| aligner.align(pair)))
+                .collect(),
+            Execution::Parallel(pool) => pool.install(|| {
+                pairs
+                    .par_iter()
+                    .map(|p| excess::routed(p, policy.uses_excess(p), score_on_worker))
+                    .collect()
+            }),
         })
     }
 }
@@ -181,13 +238,25 @@ mod tests {
 
     #[test]
     fn native_step_limit_is_an_error_not_a_cost() {
-        let mut aligner = Aligner::new().unwrap();
+        let mut cpu = CpuScorer::new(1).unwrap();
+        let Execution::Serial(aligner) = &mut cpu.0 else {
+            unreachable!()
+        };
         // SAFETY: exclusive access to this test's private aligner.
         unsafe { wfa::wavefront_aligner_set_max_alignment_steps(aligner.0.as_ptr(), 1) };
-        let pair = Pair::new(7, b"AAAA", b"TTTT").unwrap();
+        let long = vec![b'C'; 2004];
+        let routed = Pair::new(42, b"AAAA", &long).unwrap();
+        let ordinary = Pair::new(7, b"AAAA", b"TTTT").unwrap();
+        let batch = Batch::new(vec![routed, ordinary]).unwrap();
+        // Only the 2,000 policy bypasses the failing native aligner for ID 42.
+        // The subsequent WFA2 error must not return a partial batch.
         assert!(matches!(
-            aligner.align(&pair),
-            Err(CpuError::Alignment { id: 7, status }) if status != 0
+            cpu.score_with_policy(&batch, CpuPolicy::Excess2000),
+            Err(BatchError::Backend(CpuError::Alignment { id: 7, status })) if status != 0
+        ));
+        assert!(matches!(
+            cpu.score(&batch),
+            Err(BatchError::Backend(CpuError::Alignment { id: 42, .. }))
         ));
     }
 }

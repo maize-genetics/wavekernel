@@ -183,7 +183,28 @@ pub fn measure_p1(path: &str, round: &str, mut emit: impl FnMut(Value)) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Pair;
+    use crate::{Pair, cpu::CpuPolicy};
+
+    #[test]
+    #[ignore = "requires the locked external mixed development TSV"]
+    fn public_policies_on_mixed_development() {
+        let data = prescreen::inputs(false, "mixed").unwrap();
+        let (batch, _) = data.prepare().unwrap();
+        let oracle = CpuScorer::new(1).unwrap().score(&batch).unwrap();
+        assert_eq!(oracle.len(), 2048);
+        for workers in [4, 10] {
+            let mut cpu = CpuScorer::new(workers).unwrap();
+            for (policy, expected) in [
+                (CpuPolicy::Wfa2, 0),
+                (CpuPolicy::Excess6001, 35),
+                (CpuPolicy::Excess2000, 53),
+            ] {
+                let routed = batch.pairs.iter().filter(|p| policy.uses_excess(p)).count();
+                assert_eq!(routed, expected);
+                assert_eq!(cpu.score_with_policy(&batch, policy).unwrap(), oracle);
+            }
+        }
+    }
 
     #[test]
     fn cutoff_edges_both_ways() {
@@ -193,6 +214,9 @@ mod tests {
                 let (a, b) = (&bases[..n], &bases[..n - d]);
                 for (q, c) in [(a, b), (b, a)] {
                     let p = Pair::new(7, q, c).unwrap();
+                    assert!(!CpuPolicy::Wfa2.uses_excess(&p));
+                    assert_eq!(CpuPolicy::Excess6001.uses_excess(&p), CONTROL.routes(&p));
+                    assert_eq!(CpuPolicy::Excess2000.uses_excess(&p), CANDIDATE.routes(&p));
                     assert_eq!(
                         CONTROL.routes(&p),
                         n <= 14000 && (6001..=10000).contains(&d)

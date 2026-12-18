@@ -3,8 +3,8 @@ mod common;
 mod development;
 
 use common::{cost, fixtures};
-use wavekernel::cpu::{CpuError, CpuScorer};
-use wavekernel::{Batch, Pair, PairResult, Score};
+use wavekernel::cpu::{CpuError, CpuPolicy, CpuScorer};
+use wavekernel::{Batch, Pair, PairResult, Score, minimum_ids, rank::Ranker};
 
 #[test]
 fn hand_scores_in_input_order() {
@@ -76,6 +76,64 @@ fn reusable_workers_agree_with_independent_dp() {
 #[test]
 fn invalid_worker_count_is_not_a_default() {
     assert!(matches!(CpuScorer::new(0), Err(CpuError::Workers(0))));
+}
+
+#[test]
+fn policies_preserve_order_across_batches_and_independent_scorers() {
+    let long = vec![b'T'; 6005];
+    let first = Batch::new(vec![
+        Pair::new(u32::MAX, b"ACGT", &long).unwrap(),
+        Pair::new(0, b"", b"").unwrap(),
+        Pair::new(71, &long[..2004], b"ACGT").unwrap(),
+        Pair::new(8, b"AC", b"AG").unwrap(),
+    ])
+    .unwrap();
+    let second = Batch::new(vec![
+        Pair::new(8, b"", &long[..2000]).unwrap(),
+        Pair::new(0, b"AG", b"").unwrap(),
+    ])
+    .unwrap();
+    let mut inline = CpuScorer::new(1).unwrap();
+    let mut pool = CpuScorer::new(3).unwrap();
+    let mut other = CpuScorer::new(2).unwrap();
+    let empty = Batch::new(vec![]).unwrap();
+    for batch in [&first, &empty, &second, &first] {
+        let expected = inline.score(batch).unwrap();
+        for policy in [
+            CpuPolicy::Excess2000,
+            CpuPolicy::Excess6001,
+            CpuPolicy::Wfa2,
+        ] {
+            for cpu in [&mut inline, &mut pool, &mut other] {
+                assert_eq!(cpu.score_with_policy(batch, policy).unwrap(), expected);
+            }
+        }
+        assert_eq!(pool.score(batch).unwrap(), expected);
+    }
+}
+
+#[test]
+fn minimum_only_recovers_ties_and_rejects_invalid_groups() {
+    let mut ranker = Ranker::new().unwrap();
+    assert!(ranker.fixed(&Batch::new(vec![]).unwrap(), 1).is_err());
+    let seed = Pair::new(10, b"AAAA", b"TTTT").unwrap();
+    let mixed = Batch::new(vec![seed, Pair::new(5, b"TTTT", b"TTTT").unwrap()]).unwrap();
+    assert!(ranker.fixed(&mixed, 1).is_err());
+
+    let group = Batch::new(vec![
+        seed,
+        Pair::new(91, b"AAAA", b"AAA").unwrap(),
+        Pair::new(5, b"AAAA", b"AATT").unwrap(),
+    ])
+    .unwrap();
+    let scores = CpuScorer::new(1).unwrap().score(&group).unwrap();
+    for limit in [1, 2] {
+        let best = ranker.fixed(&group, limit).unwrap();
+        assert_eq!(best.cost, 2);
+        assert_eq!(best.ids, [91, 5]);
+        assert_eq!(best.ids, minimum_ids(&scores).unwrap());
+        assert_eq!(best.work.recovered, if limit == 1 { 2 } else { 0 });
+    }
 }
 
 #[test]

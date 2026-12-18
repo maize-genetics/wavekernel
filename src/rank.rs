@@ -96,7 +96,23 @@ impl Ranker {
         Ok(best)
     }
 
-    /// Same fixed-bound schedule as Metal, with native WFA2 attempts.
+    /// Return the exact minimum and all tied IDs in input order, not every
+    /// score. Requires a nonempty group with identical query bytes. `limit`
+    /// is inclusive for WFA2 attempts; unresolved contenders are recovered
+    /// when the minimum could be above the limit.
+    ///
+    /// ```
+    /// use wavekernel::{Batch, Pair, rank::Ranker};
+    ///
+    /// let group = Batch::new(vec![
+    ///     Pair::new(90, b"AC", b"AT")?,
+    ///     Pair::new(7, b"AC", b"GC")?,
+    /// ])?;
+    /// let best = Ranker::new()?.fixed(&group, 0)?;
+    /// assert_eq!(best.cost, 1);
+    /// assert_eq!(best.ids, [90, 7]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn fixed(&mut self, group: &Batch, limit: u32) -> Result<Minimum> {
         self.batch(group, limit, |cpu, batch| {
             Ok(batch.score_with(|pairs| pairs.iter().map(|p| cpu.bounded(p, limit)).collect())?)

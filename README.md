@@ -4,6 +4,12 @@ An experiment in wavefront alignment on Apple silicon using Rust, wgpu and Metal
 
 [Documentation](docs/README.md) · [Benchmark reports](docs/poc/README.md) · [Engineering handoffs](docs/handoffs/README.md)
 
+For mixed long maize windows on the tested Apple M5, use the
+[explicit CPU policy](#exact-cpu-scoring-from-rust) with ten workers and
+`CpuPolicy::Excess2000`. [Epic 4 P1](docs/handoffs/epic4-p1.md) confirmed
+the cutoff at ten and four workers. Plain WFA2 remains the default CPU
+method. [Tiled Metal](docs/handoffs/epic4-p2.md) is experimental and test-only.
+
 [Phase 2 recommendation](docs/poc/wavekernel-phase-2.md): keep explicit
 backend choices. On the tested M5, ten-worker WFA2 beat the automatic
 selection experiment in both rounds. Metal won a specific 2 kb workload,
@@ -27,6 +33,32 @@ cargo run --locked -- --help
 
 See [WK03](docs/handoffs/WK03.md) to build the optional WFA2 CPU reference or reproduce the maize panel.
 
+## Exact CPU scoring from Rust
+
+Enable `wfa2` on a local path dependency. No Metal device, benchmark
+modules or maize data are required. Run the two standalone examples:
+
+```sh
+cargo run --locked --release --features wfa2 --example cpu_policy
+cargo run --locked --release --features wfa2 --example rank_minimum
+```
+
+- [Every score](examples/cpu_policy.rs): validate uppercase A/C/G/T with
+  `Pair::new` and unique IDs with `Batch::new`. Reuse a `CpuScorer` and call
+  `score_with_policy(&batch, policy)` for ordered, exact costs. `Wfa2` is
+  equivalent to `score(&batch)`. `Excess6001` and `Excess2000` use uncapped
+  CPU excess scoring for absolute length differences from 6,001 or 2,000
+  through 10,000 bp inclusive, with both lengths ≤14,000; otherwise WFA2.
+- [Minimum only](examples/rank_minimum.rs): `Ranker::fixed` requires a
+  nonempty batch with one common query. It returns the exact minimum and
+  all tied IDs in input order, even if the minimum exceeds the attempt limit.
+
+One worker runs inline. Larger counts create a private pool; reuse it
+across calls to avoid repeated startup. See the [Rust API handoff](docs/handoffs/epic4-p4.md)
+for ownership, error handling and the measured scope of these policies.
+
+## Metal scoring and recovery
+
 On an Apple silicon Mac, verify [WK04 batch transport](docs/handoffs/WK04.md)
 and [WK05 bounded scoring](docs/handoffs/WK05.md) on a real Metal device:
 
@@ -35,7 +67,8 @@ cargo test --locked --release --features gpu --test gpu_batch -- --nocapture
 cargo test --locked --release --features gpu --test gpu_score -- --nocapture
 ```
 
-`wavekernel::gpu::GpuScorer` returns exact costs through `score_limit()`
+Device creation and pipeline compilation have a startup cost. Reuse the
+scorer. `wavekernel::gpu::GpuScorer` returns exact costs through `score_limit()`
 inclusive and `Score::OverLimit` for higher costs. It never uses the CPU
 for recovery.
 
@@ -74,7 +107,8 @@ the results headlessly with `python3 -B tools/test_wk16.py`.
 [WK24](docs/handoffs/WK24.md) adds separate query-to-many groups with
 nested short and full windows. Run `python3 -B tools/test_wk24.py` to
 check the splits and `cargo test --locked --release --features wfa2 --example wk24`
-to replay every development cost and tied minimum. Confirmation is reserved for WK29.
+to replay every development cost and tied minimum. [WK29](docs/handoffs/WK29.md)
+completed the final evaluation; those groups are no longer held out.
 
 [WK25](docs/handoffs/WK25.md) found a unique short-window winner that
 lost at full length. [WK26](docs/handoffs/WK26.md) instead prunes only
@@ -187,10 +221,10 @@ Metal statuses on every pair. The [worker-matched comparison](docs/handoffs/leng
 (`bench --length-matched`) uses the same four or ten workers for bypass
 and recovery in each comparison.
 
-The [Phase 3 draft](docs/poc/wavekernel-phase-3.md) separates exact ranking
-from returning every score. [WK29](docs/handoffs/WK29.md) freezes those
-comparisons, including independent long-gap loci and the
-[excess-cost scorer](docs/handoffs/excess-wavefront.md). Replay the
-nonreserved checks with `python3 -B tools/test_wk29.py`; the rested
-series is still pending.
+The [Phase 3 results](docs/poc/wavekernel-phase-3.md) separate exact ranking
+from returning every score. [WK29's rested evaluations](docs/handoffs/WK29.md#rested-results)
+confirmed full-window CPU ranking with all ties and the 6,001 bp
+[excess-cost policy](docs/handoffs/excess-wavefront.md). [Epic 4 P1](docs/handoffs/epic4-p1.md)
+then confirmed the 2,000 bp extension on different loci. Run the offline
+WK29 checks with `python3 -B tools/test_wk29.py`.
 
