@@ -41,6 +41,17 @@ struct WorkCount {
     tiles: usize,
 }
 
+#[cfg(feature = "gpu")]
+pub(crate) fn check_long(pair: &Pair<'_>, cost: u32) -> [usize; 2] {
+    let (q, c) = (pair.query(), pair.candidate());
+    let (result, work) = verify::<LANES>(q, c, CAP);
+    assert_eq!(
+        result,
+        (cost as usize <= q.len().abs_diff(c.len()) + CAP).then_some(cost)
+    );
+    [work.cells, work.tiles]
+}
+
 fn verify<const N: usize>(q: &[u8], c: &[u8], cap: usize) -> (Option<u32>, WorkCount) {
     let m = q.len().min(c.len());
     let d = q.len().abs_diff(c.len());

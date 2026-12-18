@@ -8,6 +8,8 @@ mod long;
 pub(crate) mod p3;
 #[cfg(test)]
 mod tiled;
+#[cfg(all(test, feature = "gpu"))]
+pub(crate) use tiled::check_long;
 
 // Shared length-only admission for public policies and benchmark arms.
 pub(crate) fn eligible(pair: &Pair<'_>) -> bool {

@@ -103,25 +103,26 @@ def patch_bytes(extra=()):
                          "tools/test_wk_long_confirm.py", *extra])
 
 
-def prepare(out, *, extra=(), schema=SCHEMA, worker=ARGS, seed=SEED, cases=CASES, panels=PANELS):
+def prepare(out, *, extra=(), schema=SCHEMA, worker=ARGS, seed=SEED, cases=CASES, panels=PANELS,
+            build=BUILD):
     from run_gap_range import output
     patch = patch_bytes(extra)
     (out / "source.patch").write_bytes(patch)
     shutil.copyfile(wk.ROOT / "Cargo.lock", out / "Cargo.lock")
-    artifacts = map(json.loads, subprocess.check_output(BUILD).splitlines())
+    artifacts = map(json.loads, subprocess.check_output(build).splitlines())
     exe, = [r["executable"] for r in artifacts if r.get("executable")
             and r["target"]["name"] == "wavekernel" and r["profile"]["test"]]
     shutil.copy2(exe, out / "worker")
     check(patch_bytes(extra) == patch, "source changed during build")
-    return dict(schema=schema, build=BUILD, command=sys.argv, worker=worker, host=wk.host_info(),
+    return dict(schema=schema, build=build, command=sys.argv, worker=worker, host=wk.host_info(),
                 revision=output("git", "rev-parse", "HEAD"), rustc=output("rustc", "-V"),
                 started_ns=time.time_ns(), timeout_s=wk.TIMEOUT, limit_bytes=wk.LIMIT,
                 files={f: sha((out/f).read_bytes()) for f in ("source.patch", "Cargo.lock", "worker")},
                 seed=seed, cases=cases, panels=panels)
 
 
-def header(meta, schema, *, worker=ARGS, seed=SEED, cases=CASES, panels=PANELS):
-    check(meta["schema"] == schema and meta["build"] == BUILD and meta["worker"] == worker
+def header(meta, schema, *, worker=ARGS, seed=SEED, cases=CASES, panels=PANELS, build=BUILD):
+    check(meta["schema"] == schema and meta["build"] == build and meta["worker"] == worker
           and meta["seed"] == seed and wk.encode(meta["cases"]) == wk.encode(cases)
           and meta["panels"] == panels and meta["timeout_s"] == wk.TIMEOUT
           and meta["limit_bytes"] == wk.LIMIT and meta["host"]["os"] and meta["host"]["power"]

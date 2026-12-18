@@ -1,9 +1,41 @@
 //! Epic 4 P2. One transport slot; finish readback before reusing scratch.
 use super::*;
 
+mod long;
+
 const MAX_CHUNK: u64 = 256;
 
+#[derive(Clone, Copy)]
+enum Study {
+    Short,
+    Long,
+}
+
+impl Study {
+    fn max_length(self) -> usize {
+        match self {
+            Self::Short => 14_000,
+            Self::Long => 100_000,
+        }
+    }
+
+    fn admits(self, p: &Pair<'_>) -> bool {
+        match self {
+            Self::Short => diag::excess_eligible(p),
+            Self::Long => {
+                let (a, b) = (p.query().len(), p.candidate().len());
+                (14_001..=self.max_length()).contains(&a.max(b))
+                    && (6001..=10_000).contains(&a.abs_diff(b))
+            }
+        }
+    }
+}
+
 pub(super) fn capacity(cap: u32, l: &wgpu::Limits) -> Result<(u32, u64, usize), GpuError> {
+    capacity_for(Study::Short, cap, l)
+}
+
+fn capacity_for(study: Study, cap: u32, l: &wgpu::Limits) -> Result<(u32, u64, usize), GpuError> {
     let (pitch, scratch) = geometry(cap)?;
     let unsupported = || GpuError::Unavailable("insufficient tiled pipeline limits".into());
     if LANES > l.max_compute_workgroup_size_x
@@ -20,7 +52,7 @@ pub(super) fn capacity(cap: u32, l: &wgpu::Limits) -> Result<(u32, u64, usize), 
     // Bound products by division *before* packing. Even padding each pair
     // separately fits; the real two-bit payload pads only once per chunk.
     // The bound also covers retained maxima from different submissions.
-    let bases = 2 * 14_000u64;
+    let bases = 2 * study.max_length() as u64;
     let packed = bases.div_ceil(16) * 4;
     let binding = l.max_storage_buffer_binding_size.min(l.max_buffer_size);
     let count = MAX_CHUNK
@@ -72,9 +104,19 @@ fn execute(
     cpu: &mut CpuScorer,
     batch: &Batch<'_>,
     chunk: usize,
+    submit: impl FnMut(&[Pair<'_>]) -> Result<(Vec<Raw>, usize), GpuError>,
+) -> Result<Call, String> {
+    execute_for(Study::Short, cpu, batch, chunk, submit)
+}
+
+fn execute_for(
+    study: Study,
+    cpu: &mut CpuScorer,
+    batch: &Batch<'_>,
+    chunk: usize,
     mut submit: impl FnMut(&[Pair<'_>]) -> Result<(Vec<Raw>, usize), GpuError>,
 ) -> Result<Call, String> {
-    if chunk == 0 || !batch.pairs.iter().all(diag::excess_eligible) {
+    if chunk == 0 || !batch.pairs.iter().all(|p| study.admits(p)) {
         return Err("outside tiled admission".into());
     }
     let mut results = vec![
@@ -112,7 +154,10 @@ fn execute(
         let start = Instant::now();
         let retry = Batch::new(misses.iter().map(|&i| batch.pairs[i]).collect())
             .map_err(|e| e.to_string())?;
-        let recovered = cpu_scores(cpu, &retry)?;
+        let recovered = match study {
+            Study::Short => cpu_scores(cpu, &retry)?,
+            Study::Long => cpu.score(&retry).map_err(|e| e.to_string())?,
+        };
         if recovered.len() != misses.len() {
             return Err("incomplete recovery".into());
         }
