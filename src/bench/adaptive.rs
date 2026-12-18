@@ -28,6 +28,7 @@ pub enum Study {
     Progressive,
     Similarity,
     Hybrid,
+    Overlap,
     Prescreen,
     PrescreenEvaluation,
     LengthMatched,
@@ -54,6 +55,7 @@ pub enum Method {
     Sequential,
     Concurrent,
     LengthBypass,
+    LengthConcurrent,
     Unmasked,
     Masked,
     CertifiedPool,
@@ -128,6 +130,10 @@ impl Study {
         matches!(self, Self::LengthMatched | Self::LengthMatchedEvaluation)
     }
 
+    pub fn shared_recovery(self) -> bool {
+        self == Self::Overlap || self.reuse() || self.sparse() || self.selective()
+    }
+
     fn gaps_split(self) -> Option<bool> {
         match self {
             Self::Prescreen
@@ -150,6 +156,15 @@ impl Study {
             Self::Progressive => &[Pool, Metal, Small, Restart],
             Self::Similarity => &[Single, Pool, Metal, LengthMetal, SketchMetal, SketchRoute],
             Self::Hybrid => &[Single, Pool, Metal, Sequential, Concurrent],
+            Self::Overlap => &[
+                Single,
+                Pool,
+                Metal,
+                Sequential,
+                Concurrent,
+                LengthBypass,
+                LengthConcurrent,
+            ],
             Self::SelectiveScreen | Self::SelectiveScreenEvaluation => &[
                 Single,
                 Pool,
@@ -236,6 +251,7 @@ impl Study {
 pub enum Work {
     Control(controls::Control),
     Repeats,
+    SyntheticGaps,
     Development(usize),
     FounderPrefix {
         bp: usize,
@@ -308,6 +324,15 @@ pub fn plan(study: Study) -> Vec<Work> {
         Work::Development(150),
         Work::Development(1000),
     ]);
+    if study == Study::Overlap {
+        plan.extend([
+            Work::SyntheticGaps,
+            Work::Gaps {
+                evaluation: false,
+                cell: "mixed",
+            },
+        ]);
+    }
     plan
 }
 
@@ -316,6 +341,22 @@ impl Work {
         match self {
             Self::Control(c) => c.cell.inputs(c.seed),
             Self::Gaps { evaluation, cell } => prescreen::inputs(evaluation, cell),
+            Self::SyntheticGaps => {
+                // Distribution shift from WK28's 5% cell. Replace every
+                // sixteenth candidate with a known single insertion.
+                let mut inputs = Cell {
+                    pairs: 8192,
+                    case: Case::Grouped {
+                        length: 2000,
+                        edit_bps: 500,
+                    },
+                }
+                .inputs(0x2303)?;
+                for (q, c) in inputs.0.iter_mut().step_by(16) {
+                    *c = [&q[..1000], &q[..448], &q[1000..]].concat();
+                }
+                Ok(inputs)
+            }
             Self::Repeats => Ok(Inputs(
                 (0..256)
                     .map(|i| {
@@ -403,7 +444,7 @@ pub fn measure_hardware(
         |method, recovering, batch| {
             let cpu = match method {
                 Method::Single => &mut *single,
-                _ if study.reuse() || study.sparse() || study.selective() => &mut *pool,
+                _ if study.shared_recovery() => &mut *pool,
                 Method::Sequential | Method::Concurrent => &mut *pool,
                 _ if recovering => &mut *recovery,
                 _ => &mut *pool,
@@ -448,8 +489,9 @@ fn trials(
     work: Work,
     mut score: impl FnMut(Method, &Batch<'_>, schedule::Prepared<'_>) -> Result<schedule::Call, String>,
 ) -> Result<Vec<Value>, String> {
-    if let Work::Gaps { evaluation, .. } = work
+    if let Work::Gaps { evaluation, cell } = work
         && study.gaps_split() != Some(evaluation)
+        && !(study == Study::Overlap && !evaluation && cell == "mixed")
     {
         return Err("wrong study for maize-gaps split".into());
     }
@@ -481,6 +523,7 @@ fn trials(
         use schedule::Prepared;
         let warm;
         let prepared = match method {
+            _ if study == Study::Overlap => Prepared::Overlap,
             Method::WarmMasked | Method::WarmUnmasked => {
                 warm = reuse::Indexes::build(&batch, method == Method::WarmMasked);
                 Prepared::Index(&warm)
@@ -497,6 +540,9 @@ fn trials(
         let elapsed_ns = start.elapsed().as_nanos();
         for call in &calls {
             call.verify(&truth)?;
+            if study == Study::Overlap {
+                call.verify_partition(method, &batch)?;
+            }
         }
         Ok::<_, String>((elapsed_ns, calls))
     };
@@ -515,10 +561,14 @@ fn trials(
         }
         for (position, method) in order.into_iter().enumerate() {
             let (elapsed_ns, calls) = run(method, count)?;
-            records.push(json!({
+            let mut row = json!({
                 "type":"trial", "checksum":checksum, "method":method, "trial":trial,
                 "position":position, "elapsed_ns":elapsed_ns, "calls":calls
-            }));
+            });
+            if study == Study::Overlap {
+                row["verified"] = json!(true);
+            }
+            records.push(row);
         }
     }
     if matches!(study, Study::Prescreen | Study::PrescreenEvaluation)

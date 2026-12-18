@@ -24,7 +24,7 @@ const HELP: &str = concat!(
        wavekernel bench (--structural | --structural-50k) (1 | 2) [--parity-verified]
        wavekernel bench (--preprocess | --preprocess-50k) (1 | 2) [--parity-verified]
        wavekernel bench (--progressive | --similarity | --hybrid) [--parity-verified]
-       wavekernel bench (--work-order | --work-order-trace) --parity-verified
+       wavekernel bench (--work-order | --work-order-trace | --overlap) --parity-verified
        wavekernel bench (--prescreen | --length-matched | --index-reuse | --sparse-screen | --selective-screen) [--parity-verified [--evaluation]]
 
 Options:
@@ -57,6 +57,7 @@ Benchmarks write JSON Lines to stdout.
   --progressive      Compare 64/128/288 restarts against fixed bounds and WFA2
   --similarity       Compare length and sampled-match grouping before scoring
   --hybrid           Compare sequential and concurrent CPU/Metal splits
+  --overlap          Pair static and length splits with matched ten-worker recovery
   --prescreen        Compare length bypass and 21-mer masking on long maize windows
   --length-matched   Compare Metal-first and length bypass with 4 and 10 workers
   --work-order       Compare Rayon input and descending length-difference order

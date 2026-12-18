@@ -105,6 +105,7 @@ fn adaptive_all_score_arms_match_inline_wfa2() {
         Study::Progressive,
         Study::Similarity,
         Study::Hybrid,
+        Study::Overlap,
         Study::Prescreen,
         Study::LengthMatched,
         Study::IndexReuse,

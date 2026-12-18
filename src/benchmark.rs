@@ -103,6 +103,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             "--progressive" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Progressive)),
             "--similarity" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Similarity)),
             "--hybrid" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Hybrid)),
+            "--overlap" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Overlap)),
             "--prescreen" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Prescreen)),
             "--index-reuse" if mode.is_none() => mode = Some(Mode::Adaptive(Study::IndexReuse)),
             "--sparse-screen" if mode.is_none() => mode = Some(Mode::Adaptive(Study::SparseScreen)),
@@ -143,7 +144,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             Mode::Adaptive(Study::SelectiveScreenEvaluation)
         }
         (_, true, _) => return None,
-        (Mode::WorkOrder { .. }, _, false) => return None,
+        (Mode::WorkOrder { .. } | Mode::Adaptive(Study::Overlap), _, false) => return None,
         (mode, false, _) => mode,
     };
     if matches!(
@@ -313,7 +314,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
             | Study::LengthMatched
             | Study::SparseScreen
             | Study::SelectiveScreen => "maize_gaps_development",
-            Study::IndexReuse => "maize_gaps_and_wk24_development_and_synthetic",
+            Study::IndexReuse | Study::Overlap => "maize_gaps_and_wk24_development_and_synthetic",
             Study::PrescreenEvaluation
             | Study::LengthMatchedEvaluation
             | Study::IndexReuseEvaluation
@@ -336,13 +337,13 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
                 "pool":ten, "metal":ten, "length_bypass":ten
             });
         }
-        if study.reuse() || !study.offline_methods().is_empty() {
+        if study.shared_recovery() {
             header["engine_workers"]["metal_recovery"] = json!(config.workers);
         }
         if !study.offline_methods().is_empty() {
             header["offline_only"] = json!(study.offline_methods());
         }
-        if study.matched() || study.reuse() || !study.offline_methods().is_empty() {
+        if study.matched() || study.shared_recovery() {
             header["revision"] = json!(command("git", &["rev-parse", "HEAD"]));
             header["modified"] = json!(command("git", &["status", "--porcelain", "--", "src"]));
         }

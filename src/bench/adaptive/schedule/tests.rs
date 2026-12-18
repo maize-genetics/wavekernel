@@ -453,6 +453,139 @@ fn concurrent_jobs_overlap_and_join_before_all_miss_recovery() {
 }
 
 #[test]
+fn length_overlap_preserves_skewed_partitions_and_joins_before_recovery() {
+    let direct = Pair::new(730, b"", &A[..288]).unwrap();
+    let eligible = Pair::new(8, &A[..287], b"").unwrap();
+    let miss = Pair::new(33, A, &[b'T'; 384]).unwrap();
+    for pairs in [
+        vec![],
+        vec![direct],
+        vec![eligible],
+        vec![miss],
+        vec![miss, direct],
+        vec![eligible, direct, miss],
+        vec![miss, direct, eligible],
+    ] {
+        let b = Batch::new(pairs).unwrap();
+        let expected = |limit, sub: &Batch<'_>| {
+            Ok(sub
+                .pairs
+                .iter()
+                .map(|p| {
+                    let cost = match p.id() {
+                        730 => 289,
+                        8 => 288,
+                        33 => 384,
+                        _ => unreachable!(),
+                    };
+                    PairResult {
+                        id: p.id(),
+                        score: if cost <= limit {
+                            Score::Complete(cost)
+                        } else {
+                            Score::OverLimit
+                        },
+                    }
+                })
+                .collect())
+        };
+        let both = b.pairs.contains(&direct) && b.pairs.len() > 1;
+        for method in [Method::LengthBypass, Method::LengthConcurrent] {
+            let concurrent = both && method == Method::LengthConcurrent;
+            let (tx, rx) = mpsc::channel();
+            let (done, finished) = mpsc::channel();
+            let call = score_prepared(
+                method,
+                &b,
+                Prepared::Overlap,
+                |recovering, sub| {
+                    if recovering {
+                        finished.try_recv().unwrap();
+                        assert_eq!(sub.pairs, [miss]);
+                    } else {
+                        assert_eq!(sub.pairs, [direct]);
+                        if concurrent {
+                            rx.recv_timeout(Duration::from_secs(2)).unwrap();
+                        }
+                    }
+                    expected(u32::MAX, sub)
+                },
+                &mut |limit, sub| {
+                    assert!(!sub.pairs.is_empty());
+                    assert!(!sub.pairs.contains(&direct));
+                    assert_eq!(limit, 288);
+                    tx.send(()).unwrap();
+                    let raw = expected(limit, sub);
+                    done.send(()).unwrap();
+                    raw
+                },
+            )
+            .unwrap();
+            call.verify(&expected(u32::MAX, &b).unwrap()).unwrap();
+            call.verify_partition(method, &b).unwrap();
+            let timings = call.intervals.unwrap();
+            assert_eq!(timings.scope.is_some(), concurrent);
+            assert_eq!(timings.cpu.is_some(), b.pairs.contains(&direct));
+            assert_eq!(timings.dispatch.is_some(), call.gpu_assigned > 0);
+            assert_eq!(call.recovered, usize::from(b.pairs.contains(&miss)));
+        }
+    }
+}
+
+#[test]
+fn length_overlap_drains_both_owners_on_error() {
+    let b = Batch::new(vec![
+        Pair::new(11, A, b"").unwrap(),
+        Pair::new(19, A, A).unwrap(),
+    ])
+    .unwrap();
+    for cpu_fails in [true, false] {
+        let mut ran = [false; 2];
+        let [left, right] = &mut ran;
+        let result = score(
+            Method::LengthConcurrent,
+            &b,
+            |retry, sub| {
+                assert!(!retry);
+                *left = true;
+                if cpu_fails {
+                    Err("cpu".into())
+                } else {
+                    cpu(false, sub)
+                }
+            },
+            &mut |limit, sub| {
+                *right = true;
+                if cpu_fails {
+                    bounded(limit, sub)
+                } else {
+                    Err("gpu".into())
+                }
+            },
+        );
+        assert_eq!(
+            result.err().as_deref(),
+            Some(if cpu_fails { "cpu" } else { "gpu" })
+        );
+        assert_eq!(ran, [true, true]);
+    }
+}
+
+#[test]
+fn synthetic_gap_control_preserves_5pct_background() {
+    let inputs = super::super::Work::SyntheticGaps.inputs().unwrap();
+    let (batch, checksum) = inputs.prepare().unwrap();
+    let plan = partition(Method::LengthConcurrent, &batch);
+    admit(&batch).unwrap();
+    assert_eq!(plan.cpu, (0..8192).step_by(16).collect::<Vec<_>>());
+    assert_eq!(plan.gpu.len(), 7680);
+    assert_eq!(
+        checksum,
+        "5dd9514a8f89a538c1e18ea3986841a89937c17c3cfd816e555b7f0d92609849"
+    );
+}
+
+#[test]
 fn empty_singleton_and_saturated_admission() {
     for n in [0, 1, MAX_PAIRS, MAX_PAIRS + 1] {
         let b = Batch::new(

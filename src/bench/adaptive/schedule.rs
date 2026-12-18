@@ -74,6 +74,7 @@ fn partition(method: Method, batch: &Batch<'_>) -> Partition {
             plan.gpu.extend(mid..batch.pairs.len());
         }
         Method::LengthBypass
+        | Method::LengthConcurrent
         | Method::Unmasked
         | Method::Masked
         | Method::CertifiedPool
@@ -130,6 +131,7 @@ fn partition(method: Method, batch: &Batch<'_>) -> Partition {
 #[derive(Clone, Copy)]
 pub(super) enum Prepared<'a> {
     None,
+    Overlap,
     Index(&'a reuse::Indexes<'a>),
     Offline(&'a [bool]),
 }
@@ -179,6 +181,15 @@ struct Stage {
     raw: Vec<PairResult>,
 }
 
+// Host offsets from call start, not device timestamps. Empty owners
+// have no interval. The scope includes spawning and joining the thread.
+#[derive(Default, Serialize)]
+struct Intervals {
+    cpu: Option<[u128; 2]>,
+    dispatch: Option<[u128; 2]>,
+    scope: Option<[u128; 2]>,
+}
+
 #[derive(Default, Serialize)]
 pub(super) struct Call {
     cpu_assigned: usize,
@@ -201,6 +212,8 @@ pub(super) struct Call {
     grouping_ns: u128,
     copy_ns: u128,
     cpu_ns: u128,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    intervals: Option<Intervals>,
     overlap_ns: u128,
     drain_ns: u128,
     retry_ns: u128,
@@ -212,6 +225,31 @@ pub(super) struct Call {
 }
 
 impl Call {
+    // Outside timing, check the actual submitted positions, not just totals.
+    pub(super) fn verify_partition(&self, method: Method, batch: &Batch<'_>) -> Result<(), String> {
+        let submitted = match self.stages.as_slice() {
+            [] => &[][..],
+            [stage] if stage.limit == capacity::CONTROL => stage.indices.as_slice(),
+            _ => return Err("unexpected overlap stages".into()),
+        };
+        let expected = batch.pairs.iter().enumerate().filter_map(|(i, p)| {
+            let gpu = match method {
+                Method::Single | Method::Pool => false,
+                Method::Metal => true,
+                Method::Sequential | Method::Concurrent => i >= batch.pairs.len().div_ceil(2),
+                Method::LengthBypass | Method::LengthConcurrent => {
+                    !crate::GLOBAL.exceeds_limit(p, capacity::CONTROL)
+                }
+                _ => unreachable!(),
+            };
+            gpu.then_some(i)
+        });
+        if submitted.len() != self.gpu_assigned || !expected.eq(submitted.iter().copied()) {
+            return Err("unexpected overlap partition".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn verify(&self, truth: &[PairResult]) -> Result<(), String> {
         if self.results != truth || self.cpu_assigned + self.gpu_assigned != truth.len() {
             return Err("ordered result or ownership mismatch".into());
@@ -404,11 +442,17 @@ pub(super) fn score_prepared(
     let start = Instant::now();
     admit(batch)?;
     let n = batch.pairs.len();
+    let record = matches!(prepared, Prepared::Overlap);
+    let interval = |a: Instant, b: Instant| [(a - start).as_nanos(), (b - start).as_nanos()];
     if matches!(method, Method::Single | Method::Pool) {
         let (a, b, results) = timed(|| cpu(false, batch))?;
         return Ok(Call {
             cpu_assigned: n,
             cpu_ns: (b - a).as_nanos(),
+            intervals: record.then(|| Intervals {
+                cpu: Some(interval(a, b)),
+                ..Intervals::default()
+            }),
             results,
             elapsed_ns: start.elapsed().as_nanos(),
             ..Call::default()
@@ -499,6 +543,7 @@ pub(super) fn score_prepared(
                 | Method::SketchMetal
                 | Method::SketchRoute
                 | Method::LengthBypass
+                | Method::LengthConcurrent
                 | Method::Unmasked
                 | Method::Masked
                 | Method::CertifiedPool
@@ -530,19 +575,29 @@ pub(super) fn score_prepared(
             }
         })
     };
-    let ((cs, ce, initial), (gs, ge, first)) =
-        if method == Method::Concurrent && !assigned.is_empty() && !pending.is_empty() {
-            std::thread::scope(|scope| {
-                let job = std::thread::Builder::new()
-                    .spawn_scoped(scope, on_gpu)
-                    .map_err(|e| e.to_string())?;
-                let initial = on_cpu();
-                let first = job.join().map_err(|_| "Metal thread panicked")??;
-                Ok::<_, String>((initial?, first))
-            })?
-        } else {
-            (on_cpu()?, on_gpu()?)
-        };
+    let concurrent = matches!(method, Method::Concurrent | Method::LengthConcurrent)
+        && !assigned.is_empty()
+        && !pending.is_empty();
+    let scope_start = (record && concurrent).then(Instant::now);
+    let ((cs, ce, initial), (gs, ge, first)) = if concurrent {
+        std::thread::scope(|scope| {
+            let job = std::thread::Builder::new()
+                .spawn_scoped(scope, on_gpu)
+                .map_err(|e| e.to_string())?;
+            let initial = on_cpu();
+            let first = job.join().map_err(|_| "Metal thread panicked")??;
+            Ok::<_, String>((initial?, first))
+        })?
+    } else {
+        (on_cpu()?, on_gpu()?)
+    };
+    if record {
+        call.intervals = Some(Intervals {
+            scope: scope_start.map(|a| interval(a, Instant::now())),
+            cpu: (!assigned.is_empty()).then(|| interval(cs, ce)),
+            dispatch: (!pending.is_empty()).then(|| interval(gs, ge)),
+        });
+    }
     if !assigned.is_empty() {
         call.cpu_ns = (ce - cs).as_nanos();
         if !pending.is_empty() {
@@ -595,7 +650,12 @@ pub(super) fn score_prepared(
         restore(&mut call.results, &pending, &scores)?;
         call.restore_ns += restore_start.elapsed().as_nanos();
         call.recovered = pending.len();
-        call.recovery_ns = recovery.elapsed().as_nanos();
+        // P2 reports disjoint recovery and restoration; preserve older logs' definition.
+        call.recovery_ns = if record {
+            (restore_start - recovery).as_nanos()
+        } else {
+            recovery.elapsed().as_nanos()
+        };
     }
     if call.results.iter().any(|r| r.score == Score::OverLimit) {
         return Err("incomplete CPU score".into());

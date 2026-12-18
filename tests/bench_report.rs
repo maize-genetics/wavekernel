@@ -943,6 +943,9 @@ fn invalid_bench_arguments_are_usage_errors() {
         &["bench", "--progressive", "--similarity"],
         &["bench", "--similarity", "--maize"],
         &["bench", "--hybrid", "--workers", "4"],
+        &["bench", "--overlap"],
+        &["bench", "--overlap", "--parity-verified", "--evaluation"],
+        &["bench", "--overlap", "--parity-verified", "--workers", "4"],
         &["bench", "--prescreen", "--maize"],
         &["bench", "--prescreen", "--evaluation"],
         &["bench", "--length-matched", "--evaluation"],
@@ -1016,7 +1019,7 @@ fn no_backends_means_unavailable_not_fake_timings() {
         }
         assert_eq!(rows[1]["type"], "unavailable");
     }
-    for mode in ["--work-order", "--work-order-trace"] {
+    for mode in ["--work-order", "--work-order-trace", "--overlap"] {
         let run = |options: &[&str]| {
             Command::new(env!("CARGO_BIN_EXE_wavekernel"))
                 .args(["bench", mode])
@@ -1038,9 +1041,17 @@ fn no_backends_means_unavailable_not_fake_timings() {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(rows[0]["schema"], "wavekernel-work-order-v1");
-        assert_eq!(rows[0]["diagnostic"], mode.ends_with("-trace"));
-        assert_eq!(rows[0]["workers"], serde_json::json!([4, 10]));
+        if mode == "--overlap" {
+            assert_eq!(rows[0]["mode"], "overlap");
+            assert_eq!(rows[0]["engine_workers"]["metal_recovery"], 10);
+            assert_eq!(rows[0]["engine_workers"]["split_shared_pool"], 10);
+            assert_eq!(rows[0]["plan"].as_array().unwrap().len(), 12);
+            assert_eq!(rows[0]["methods"].as_array().unwrap().len(), 7);
+        } else {
+            assert_eq!(rows[0]["schema"], "wavekernel-work-order-v1");
+            assert_eq!(rows[0]["diagnostic"], mode.ends_with("-trace"));
+            assert_eq!(rows[0]["workers"], serde_json::json!([4, 10]));
+        }
         assert_eq!(rows[1]["type"], "unavailable");
     }
     let selection = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
