@@ -6,8 +6,8 @@ use std::{
 use wavekernel::bench::{
     self, Source,
     adaptive::{self, Study},
-    capacity, controls, crossover, extension, groups, profile, selection, stream, structural,
-    sweet_spot, widths,
+    capacity, controls, crossover, extension, groups, preprocess, profile, selection, stream,
+    structural, sweet_spot, widths,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -27,6 +27,7 @@ enum Mode {
     MetalVariance,
     SweetSpot { round: usize, full: bool },
     Structural { round: usize, large: bool },
+    Preprocess { primary: bool, round: usize },
     Adaptive(Study),
 }
 
@@ -92,6 +93,12 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
                     large: flag == "--structural-50k",
                 });
             }
+            flag @ ("--preprocess" | "--preprocess-50k") if mode.is_none() => {
+                mode = Some(Mode::Preprocess {
+                    primary: flag == "--preprocess-50k",
+                    round: experiment_round(args.next()?)?,
+                });
+            }
             "--progressive" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Progressive)),
             "--similarity" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Similarity)),
             "--hybrid" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Hybrid)),
@@ -121,6 +128,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             | Mode::MetalVariance
             | Mode::SweetSpot { .. }
             | Mode::Structural { .. }
+            | Mode::Preprocess { .. }
             | Mode::Adaptive(_)
     ) && workers.is_some()
     {
@@ -133,6 +141,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
                 | Mode::PackedLimits
                 | Mode::MetalVariance
                 | Mode::Structural { .. }
+                | Mode::Preprocess { .. }
                 | Mode::Adaptive(_)
         ) {
             selection::WORKERS
@@ -235,6 +244,19 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         header["warmups"] = json!(2);
         header["lanes"] = json!(widths::CONTROL);
         header["pairs_per_workgroup"] = json!(1);
+    } else if let Mode::Preprocess { primary, round } = config.mode {
+        header["schema"] = json!("wavekernel-preprocess-v1");
+        header["mode"] = json!(if primary { "primary" } else { "pilot" });
+        header["round"] = json!(round);
+        header["seed"] = json!(preprocess::SEEDS[round - 1]);
+        header["backbone"] = json!(preprocess::BACKBONE);
+        header["plan"] = json!(preprocess::plan(primary, round));
+        header["methods"] = json!(preprocess::METHODS);
+        header["timing"] = json!("paired_host_end_to_end");
+        header["engine_workers"]["metal_recovery"] = json!(crossover::RECOVERY);
+        header["engine_workers"]["preprocess"] = json!(config.workers);
+        header["warmups"] = json!(2);
+        header["encoding"] = json!(extension::Extension::TwoBit);
     } else if let Mode::Adaptive(study) = config.mode {
         header["schema"] = json!("wavekernel-adaptive-v1");
         header["mode"] = json!(study);
@@ -342,6 +364,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
                     | Mode::MetalVariance
                     | Mode::SweetSpot { .. }
                     | Mode::Structural { .. }
+                    | Mode::Preprocess { .. }
                     | Mode::Adaptive(_)
             ) {
                 println!("{}", json!({"type":"unavailable","reason":reason}));
@@ -761,7 +784,7 @@ mod hardware {
             config.mode,
             Mode::PackedLimits | Mode::MetalVariance | Mode::Structural { .. }
         );
-        let metal = if controls_mode {
+        let metal = if controls_mode || matches!(config.mode, Mode::Preprocess { .. }) {
             let gpu = if config.mode == Mode::PackedLimits {
                 GpuScorer::with_extension_limit(extension::Extension::Byte, capacity::LIMITS[0])
             } else {
@@ -852,6 +875,32 @@ mod hardware {
                 }
                 match sweet_spot::measure(&mut engines, cell, sweet_spot::SEEDS[round - 1]) {
                     Ok(row) => println!("{row}"),
+                    Err(reason) => {
+                        println!("{}", json!({"type":"error","cell":cell,"reason":reason}));
+                        eprintln!("{reason}");
+                        return Ok(false);
+                    }
+                }
+            }
+            println!("{}", controls_run::telemetry("ordinary", "after"));
+            return Ok(true);
+        }
+        if let Mode::Preprocess { primary, round } = config.mode {
+            let workers = rayon::ThreadPoolBuilder::new()
+                .num_threads(config.workers)
+                .build()
+                .map_err(|e| e.to_string())?;
+            controls_run::session(header, false)?;
+            println!("{header}");
+            println!("{}", controls_run::telemetry("ordinary", "before"));
+            for cell in preprocess::plan(primary, round) {
+                let seed = preprocess::SEEDS[round - 1];
+                match preprocess::measure(&mut engines, &workers, cell, seed) {
+                    Ok(rows) => {
+                        for row in rows {
+                            println!("{row}");
+                        }
+                    }
                     Err(reason) => {
                         println!("{}", json!({"type":"error","cell":cell,"reason":reason}));
                         eprintln!("{reason}");

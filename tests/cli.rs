@@ -43,6 +43,15 @@ fn invalid_arguments_report_usage_on_stderr() {
         &["bench", "--structural-50k", "3"],
         &["bench", "--structural", "1", "--workers", "4"],
         &["bench", "--structural", "2", "--maize"],
+        &["bench", "--preprocess"],
+        &["bench", "--preprocess-50k", "0"],
+        &["bench", "--preprocess", "3"],
+        &["bench", "--preprocess", "1", "--maize"],
+        &["bench", "--preprocess-50k", "2", "--workers", "4"],
+        &["bench", "--preprocess", "1", "--full"],
+        &["bench", "--sweet-spot", "1", "--structural", "2"],
+        &["bench", "--structural", "1", "--preprocess", "1"],
+        &["bench", "--preprocess", "2", "--prescreen"],
     ] {
         let output = run(args);
         assert_eq!(output.status.code(), Some(2));
