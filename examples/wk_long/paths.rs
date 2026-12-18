@@ -6,7 +6,7 @@ use wavekernel::cpu::{Alignment, CpuAligner};
 // The zero-edit condition is already in the pilot.
 const EDGES: [usize; 12] = [1, 2, 3, 4, 5, 10, 16, 32, 64, 287, 288, 289];
 
-fn record(path: &Alignment, pair: Pair<'_>, cost: u32) -> Result<serde_json::Value> {
+pub(super) fn record(path: &Alignment, pair: Pair<'_>, cost: u32) -> Result<serde_json::Value> {
     if (path.id, path.cost, path.query_end, path.candidate_end)
         != (pair.id(), cost, pair.query().len(), pair.candidate().len())
     {

@@ -6,6 +6,8 @@ use wavekernel::{Batch, Pair, Score, cpu::CpuScorer};
 
 #[path = "wk_long/paths.rs"]
 mod paths;
+#[path = "wk_long/scale.rs"]
+mod scale;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const N: usize = 100_000;
@@ -165,7 +167,7 @@ fn measure(cpu: &mut CpuScorer, inputs: &[Input], trial: usize, swapped: bool) -
     // Trial zero is not in linux.tsv. Recheck it inline, outside all clocks.
     if inputs.len() == 1 && trial == 0 {
         let again = cpu.score(&batch)?;
-        if again[0].score != Score::Complete(results[0][1]) {
+        if again[0].id != results[0][0] || again[0].score != Score::Complete(results[0][1]) {
             return Err("unstable inline warmup".into());
         }
     }
@@ -200,6 +202,7 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let (workers, n, case) = match args.as_slice() {
         [mode] if mode == "fixtures" => return Ok(tsv(&panel(50), std::io::stdout().lock())?),
+        [mode, ..] if mode == "scale" => return scale::run(&args),
         [mode, id] if mode == "maize-dev" => return paths::maize_dev(id.parse()?),
         [mode, case] if mode == "paths" => return paths::run(case.parse()?),
         [mode, case] if mode == "single" => (1, 1, case.parse::<usize>()?),
