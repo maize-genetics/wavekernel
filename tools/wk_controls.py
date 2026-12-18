@@ -13,6 +13,7 @@ from wk08 import check
 
 
 ROOT = Path(__file__).resolve().parents[1] / "docs/handoffs"
+EVIDENCE = ROOT / "evidence"
 PILOTS = {
     "packed_limits": ("WK20-pilot.jsonl.gz", "ac1c5e20d79674e83eaeda93ca67d6aedf12c35e7acb4dd99f54047df54e6a3e"),
     "metal_variance": ("WK21-pilot.jsonl.gz", "bb464cb8bc7888ca99afdb50cd8c6b7f13fe68d82d847b7950e9b4df07dc5ac0"),
@@ -28,7 +29,7 @@ def load(path):
 
 def pilot(mode):
     filename, digest = PILOTS[mode]
-    path = ROOT / filename
+    path = EVIDENCE / filename
     check(hashlib.sha256(path.read_bytes()).hexdigest() == digest, "changed pilot")
     return load(path)
 

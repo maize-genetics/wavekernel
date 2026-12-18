@@ -43,8 +43,8 @@ impl Aligner {
         attr.affine_penalties = wfa::affine_penalties_t {
             match_: 0,
             mismatch: 1,
-            gap_opening: 1,
-            gap_extension: 1,
+            gap_opening: crate::GLOBAL.opening,
+            gap_extension: crate::GLOBAL.extension,
         };
         attr.heuristic.strategy = wfa::wf_heuristic_strategy_wf_heuristic_none;
         attr.system.max_num_threads = 1;

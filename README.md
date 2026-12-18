@@ -2,6 +2,8 @@
 
 An experiment in wavefront alignment on Apple silicon using Rust, wgpu and Metal.
 
+[Documentation](docs/README.md) · [Benchmark reports](docs/poc/README.md) · [Engineering handoffs](docs/handoffs/README.md)
+
 [Phase 2 recommendation](docs/poc/wavekernel-phase-2.md): keep explicit
 backend choices. On the tested M5, ten-worker WFA2 beat the automatic
 selection experiment in both rounds. Metal won a specific 2 kb workload,
@@ -171,4 +173,10 @@ anchor-forced gap estimates are diagnostics only. Replay the evidence
 with `python3 -B tools/test_wk_adaptive.py` or prepare the
 [external inputs](testdata/golden/maize-gaps/protocol.md) for the
 opt-in `bench --prescreen` development run.
+
+`ExactScorer::score_with_length_bypass` sends proven capacity misses
+directly to the configured WFA2 pool. Use `ExactScorer::score` for raw
+Metal statuses on every pair. The [worker-matched comparison](docs/handoffs/length-bypass.md)
+(`bench --length-matched`) uses the same four or ten workers for bypass
+and recovery in each comparison.
 

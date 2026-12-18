@@ -57,10 +57,8 @@ fn partition(method: Method, batch: &Batch<'_>) -> Partition {
                     plan.certified.push((i, cost));
                     continue;
                 }
-                let d = p.query().len().abs_diff(p.candidate().len());
-                // For d>0 at least d gap bases and one opening are required.
                 if method == Method::CertifiedPool
-                    || d >= capacity::CONTROL as usize
+                    || crate::GLOBAL.exceeds_limit(p, capacity::CONTROL)
                     || (matches!(method, Method::Unmasked | Method::Masked)
                         && prescreen::route_cpu(p, method == Method::Masked, &mut stats))
                 {
@@ -118,6 +116,8 @@ pub(super) struct Call {
     gpu_assigned: usize,
     recovered: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
+    gpu_completed: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     screen: Option<prescreen::Stats>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     certified: Vec<(usize, u32)>,
@@ -133,7 +133,7 @@ pub(super) struct Call {
     restore_ns: u128,
     elapsed_ns: u128,
     #[serde(skip)]
-    results: Vec<PairResult>,
+    pub(super) results: Vec<PairResult>,
 }
 
 impl Call {
@@ -169,6 +169,17 @@ impl Call {
         if pending != self.recovered {
             return Err("unaccounted GPU misses".into());
         }
+        // The unscreened arm verifies every raw status against this same
+        // oracle. No matched arm may lose even one of its completions.
+        if let Some(completed) = self.gpu_completed {
+            let expected = truth
+                .iter()
+                .filter(|r| matches!(r.score, Score::Complete(c) if c <= capacity::CONTROL))
+                .count();
+            if completed != expected || completed + self.recovered != self.gpu_assigned {
+                return Err("length routing diverted a completable pair".into());
+            }
+        }
         Ok(())
     }
 }
@@ -203,15 +214,8 @@ fn restore(
     Ok(())
 }
 
-pub(super) fn score(
-    method: Method,
-    batch: &Batch<'_>,
-    mut cpu: impl FnMut(bool, &Batch<'_>) -> Scores,
-    gpu: &mut (impl FnMut(u32, &Batch<'_>) -> Scores + Send),
-) -> Result<Call, String> {
-    let start = Instant::now();
-    let n = batch.pairs.len();
-    if n > MAX_PAIRS
+fn admit(batch: &Batch<'_>) -> Result<(), String> {
+    if batch.pairs.len() > MAX_PAIRS
         || batch
             .pairs
             .iter()
@@ -221,6 +225,65 @@ pub(super) fn score(
     {
         return Err("adaptive batch exceeds admission budget".into());
     }
+    Ok(())
+}
+
+#[cfg(all(feature = "gpu", feature = "wfa2"))]
+pub(super) fn matched(
+    method: Method,
+    batch: &Batch<'_>,
+    cpu: &mut crate::cpu::CpuScorer,
+    gpu: &mut crate::gpu::GpuScorer,
+) -> Result<Call, String> {
+    if matches!(method, Method::Single | Method::Pool | Method::Pool4) {
+        return score(
+            Method::Pool,
+            batch,
+            |_, b| cpu.score(b).map_err(|e| e.to_string()),
+            &mut |_, _| unreachable!(),
+        );
+    }
+    let start = Instant::now();
+    admit(batch)?;
+    let bypass = matches!(method, Method::LengthBypass | Method::LengthBypass4);
+    let d = crate::fallback::dispatch(batch, cpu, gpu, bypass).map_err(|e| e.to_string())?;
+    let mut stages = Vec::new();
+    if d.batch.submitted > 0 {
+        stages.push(Stage {
+            limit: gpu.score_limit(),
+            submitted: d.batch.submitted,
+            misses: d.batch.recovered,
+            dispatch_ns: d.gpu.as_nanos(),
+            indices: d.indices,
+            raw: d.raw,
+        });
+    }
+    Ok(Call {
+        cpu_assigned: d.batch.bypassed,
+        gpu_assigned: d.batch.submitted,
+        gpu_completed: Some(d.batch.gpu_completed),
+        recovered: d.batch.recovered,
+        grouping_ns: d.grouping.as_nanos(),
+        copy_ns: d.copy.as_nanos(),
+        cpu_ns: d.cpu.as_nanos(),
+        recovery_ns: d.recovery.as_nanos(),
+        restore_ns: d.restore.as_nanos(),
+        stages,
+        results: d.batch.results,
+        elapsed_ns: start.elapsed().as_nanos(),
+        ..Call::default()
+    })
+}
+
+pub(super) fn score(
+    method: Method,
+    batch: &Batch<'_>,
+    mut cpu: impl FnMut(bool, &Batch<'_>) -> Scores,
+    gpu: &mut (impl FnMut(u32, &Batch<'_>) -> Scores + Send),
+) -> Result<Call, String> {
+    let start = Instant::now();
+    admit(batch)?;
+    let n = batch.pairs.len();
     if matches!(method, Method::Single | Method::Pool) {
         let (a, b, results) = timed(|| cpu(false, batch))?;
         return Ok(Call {

@@ -1,4 +1,4 @@
-//! Exact Metal scoring with WFA2 recovery only for explicit capacity misses.
+//! Exact Metal scoring with WFA2 recovery and optional proven length bypass.
 
 use crate::bench::profile::Phases;
 use crate::cpu::{CpuError, CpuScorer};
@@ -26,6 +26,29 @@ pub struct ExactBatch {
     pub fallback_count: usize,
     /// Host time for gathering, WFA2 and scattering; zero without misses.
     pub fallback_elapsed: Duration,
+}
+
+/// Exact scores in input order. Bypassed pairs never enter the GPU batch.
+#[derive(Debug)]
+pub struct RoutedBatch {
+    pub results: Vec<PairResult>,
+    pub bypassed: usize,
+    pub submitted: usize,
+    pub gpu_completed: usize,
+    pub recovered: usize,
+}
+
+// Retained for the paired benchmark's untimed raw-capacity checks.
+pub(crate) struct Dispatch {
+    pub batch: RoutedBatch,
+    pub indices: Vec<usize>,
+    pub raw: Vec<PairResult>,
+    pub grouping: Duration,
+    pub copy: Duration,
+    pub cpu: Duration,
+    pub gpu: Duration,
+    pub recovery: Duration,
+    pub restore: Duration,
 }
 
 /// Reuse both the GPU pipeline and the configured WFA2 workers across calls.
@@ -69,6 +92,15 @@ impl ExactScorer {
         })
     }
 
+    /// Score proven misses first on the same pool used for subsequent recovery.
+    /// Use `score` instead to observe raw capacity for every input.
+    pub fn score_with_length_bypass(
+        &mut self,
+        batch: &Batch<'_>,
+    ) -> Result<RoutedBatch, ExactError> {
+        Ok(dispatch(batch, &mut self.cpu, &mut self.gpu, true)?.batch)
+    }
+
     pub(crate) fn stream(
         &mut self,
         batches: &[Batch<'_>],
@@ -99,6 +131,106 @@ impl ExactScorer {
             self.cpu.score(subset)
         })
     }
+}
+
+pub(crate) fn dispatch(
+    batch: &Batch<'_>,
+    cpu: &mut CpuScorer,
+    gpu: &mut GpuScorer,
+    bypass: bool,
+) -> Result<Dispatch, ExactError> {
+    route(
+        batch,
+        gpu.score_limit(),
+        bypass,
+        |b| cpu.score(b),
+        |b| gpu.score(b),
+    )
+}
+
+fn route(
+    batch: &Batch<'_>,
+    limit: u32,
+    bypass: bool,
+    mut cpu: impl FnMut(&Batch<'_>) -> Result<Vec<PairResult>, BatchError<CpuError>>,
+    gpu: impl FnOnce(&Batch<'_>) -> Result<Vec<PairResult>, BatchError<GpuError>>,
+) -> Result<Dispatch, ExactError> {
+    let start = Instant::now();
+    let positions = 0..batch.pairs.len();
+    let (assigned, indices): (Vec<_>, Vec<_>) = if bypass {
+        positions.partition(|&i| crate::GLOBAL.exceeds_limit(&batch.pairs[i], limit))
+    } else {
+        (vec![], positions.collect())
+    };
+    let grouping = start.elapsed();
+    let start = Instant::now();
+    // Subsets of a validated batch retain unique IDs. Borrow the original
+    // unchanged when nothing was routed away (including the control).
+    let subset = |positions: &[usize]| Batch {
+        pairs: positions.iter().map(|&i| batch.pairs[i]).collect(),
+    };
+    let left = subset(&assigned);
+    let right = (!assigned.is_empty()).then(|| subset(&indices));
+    let eligible = right.as_ref().unwrap_or(batch);
+    let copy = start.elapsed();
+    let start = Instant::now();
+    let initial = if assigned.is_empty() {
+        vec![]
+    } else {
+        cpu(&left)?
+    };
+    let cpu_time = start.elapsed();
+    let start = Instant::now();
+    let raw = if indices.is_empty() {
+        vec![]
+    } else {
+        gpu(eligible)?
+    };
+    let gpu_time = start.elapsed();
+    let exact = recover(eligible, limit, Ok(raw), cpu)?;
+    let start = Instant::now();
+    let results = if assigned.is_empty() {
+        exact.results
+    } else if indices.is_empty() {
+        initial
+    } else {
+        let mut merged = vec![
+            PairResult {
+                id: 0,
+                score: Score::OverLimit
+            };
+            batch.pairs.len()
+        ];
+        for (&i, r) in assigned
+            .iter()
+            .zip(initial)
+            .chain(indices.iter().zip(exact.results))
+        {
+            merged[i] = r;
+        }
+        merged
+    };
+    Ok(Dispatch {
+        batch: RoutedBatch {
+            results,
+            bypassed: assigned.len(),
+            submitted: indices.len(),
+            gpu_completed: exact.gpu_completed,
+            recovered: exact.fallback_count,
+        },
+        indices,
+        raw: exact.raw_gpu,
+        grouping,
+        copy,
+        cpu: if assigned.is_empty() {
+            Duration::ZERO
+        } else {
+            cpu_time
+        },
+        gpu: gpu_time,
+        recovery: exact.fallback_elapsed,
+        restore: start.elapsed(),
+    })
 }
 
 // Both scorers use Batch::score_with to validate result counts and IDs.
@@ -160,6 +292,78 @@ mod tests {
 
     fn result(id: u32, score: Score) -> PairResult {
         PairResult { id, score }
+    }
+
+    #[test]
+    fn bypass_and_recovery_are_distinct_ordered_jobs() {
+        let b = Batch::new(vec![
+            Pair::new(81, b"ACT", b"A").unwrap(),
+            Pair::new(42, b"A", b"T").unwrap(),
+            Pair::new(u32::MAX, b"AAA", b"TTT").unwrap(),
+            Pair::new(0, b"", b"AA").unwrap(),
+            Pair::new(5, b"AC", b"A").unwrap(),
+        ])
+        .unwrap();
+        let mut pool = CpuScorer::new(2).unwrap();
+        let mut jobs = vec![];
+        let call = route(
+            &b,
+            2,
+            true,
+            |sub| {
+                jobs.push(sub.pairs.iter().map(Pair::id).collect::<Vec<_>>());
+                pool.score(sub)
+            },
+            |sub| {
+                assert_eq!(sub.pairs, [b.pairs[1], b.pairs[2], b.pairs[4]]);
+                Ok(vec![
+                    result(42, Score::Complete(1)),
+                    result(u32::MAX, Score::OverLimit),
+                    result(5, Score::Complete(2)),
+                ])
+            },
+        )
+        .unwrap()
+        .batch;
+        assert_eq!(jobs, [vec![81, 0], vec![u32::MAX]]);
+        assert_eq!(
+            (
+                call.bypassed,
+                call.submitted,
+                call.gpu_completed,
+                call.recovered
+            ),
+            (2, 3, 2, 1)
+        );
+        assert_eq!(call.results, CpuScorer::new(1).unwrap().score(&b).unwrap());
+    }
+
+    #[test]
+    fn no_empty_jobs_and_no_recovery_on_errors() {
+        let empty = Batch::new(vec![]).unwrap();
+        let call = route(&empty, 288, true, |_| panic!(), |_| panic!()).unwrap();
+        assert!(call.batch.results.is_empty());
+        let all = Batch::new(vec![Pair::new(7, b"", b"AC").unwrap()]).unwrap();
+        let mut cpu = CpuScorer::new(1).unwrap();
+        let call = route(&all, 2, true, |b| cpu.score(b), |_| panic!()).unwrap();
+        assert_eq!(call.batch.results, cpu.score(&all).unwrap());
+        assert_eq!((call.batch.bypassed, call.batch.submitted), (1, 0));
+        let failed = route(
+            &all,
+            2,
+            true,
+            |_| Err(BatchError::Backend(CpuError::Allocation)),
+            |_| panic!(),
+        );
+        assert!(matches!(failed, Err(ExactError::Cpu(_))));
+        let failed = route(
+            &all,
+            3,
+            true,
+            |_| panic!(),
+            |_| Err(BatchError::Backend(GpuError::TooLarge(7))),
+        );
+        assert!(matches!(failed, Err(ExactError::Gpu(_))));
     }
 
     #[test]

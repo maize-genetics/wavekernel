@@ -18,6 +18,27 @@ pub mod panel;
 #[cfg(feature = "wfa2")]
 pub mod rank;
 
+// The only scoring mode implemented by both WFA2 and the Metal shader.
+// Keep the length proof specific to global alignment with paid terminal gaps.
+struct GlobalAffine {
+    opening: i32,
+    extension: i32,
+}
+
+const GLOBAL: GlobalAffine = GlobalAffine {
+    opening: 1,
+    extension: 1,
+};
+
+impl GlobalAffine {
+    fn exceeds_limit(&self, pair: &Pair<'_>, limit: u32) -> bool {
+        let d = pair.query().len().abs_diff(pair.candidate().len());
+        // Only the pinned penalties are proven against the shader. For d > 0,
+        // d + 1 > S iff d >= S, without adding to a possibly maximal length.
+        self.opening == 1 && self.extension == 1 && d != 0 && d >= limit as usize
+    }
+}
+
 fn digest(hash: sha2::Sha256) -> String {
     use sha2::Digest;
     use std::fmt::Write;

@@ -27,6 +27,8 @@ pub enum Study {
     Hybrid,
     Prescreen,
     PrescreenEvaluation,
+    LengthMatched,
+    LengthMatchedEvaluation,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -47,15 +49,39 @@ pub enum Method {
     Masked,
     CertifiedPool,
     CertifiedMetal,
+    Pool4,
+    Metal4,
+    LengthBypass4,
 }
 
 impl Study {
+    pub fn matched(self) -> bool {
+        matches!(self, Self::LengthMatched | Self::LengthMatchedEvaluation)
+    }
+
+    fn gaps_split(self) -> Option<bool> {
+        match self {
+            Self::Prescreen | Self::LengthMatched => Some(false),
+            Self::PrescreenEvaluation | Self::LengthMatchedEvaluation => Some(true),
+            _ => None,
+        }
+    }
+
     pub fn methods(self) -> &'static [Method] {
         use Method::*;
         match self {
             Self::Progressive => &[Pool, Metal, Small, Restart],
             Self::Similarity => &[Single, Pool, Metal, LengthMetal, SketchMetal, SketchRoute],
             Self::Hybrid => &[Single, Pool, Metal, Sequential, Concurrent],
+            Self::LengthMatched | Self::LengthMatchedEvaluation => &[
+                Single,
+                Pool4,
+                Metal4,
+                LengthBypass4,
+                Pool,
+                Metal,
+                LengthBypass,
+            ],
             Self::Prescreen | Self::PrescreenEvaluation => &[
                 Single,
                 Pool,
@@ -91,13 +117,10 @@ pub enum Work {
 }
 
 pub fn plan(study: Study) -> Vec<Work> {
-    if matches!(study, Study::Prescreen | Study::PrescreenEvaluation) {
+    if let Some(evaluation) = study.gaps_split() {
         return prescreen::CELLS
             .iter()
-            .map(|&cell| Work::Gaps {
-                evaluation: study == Study::PrescreenEvaluation,
-                cell,
-            })
+            .map(|&cell| Work::Gaps { evaluation, cell })
             .collect();
     }
     if study == Study::Progressive {
@@ -189,6 +212,20 @@ pub fn measure_hardware(
     recovery: &mut crate::cpu::CpuScorer,
     pipelines: &mut [crate::gpu::GpuScorer],
 ) -> Result<Vec<Value>, String> {
+    if study.matched() {
+        let gpu = pipelines
+            .iter_mut()
+            .find(|p| p.score_limit() == capacity::CONTROL)
+            .ok_or("missing Metal pipeline")?;
+        return trials(study, work, |method, batch| {
+            let workers = match method {
+                Method::Single => &mut *single,
+                Method::Pool4 | Method::Metal4 | Method::LengthBypass4 => &mut *recovery,
+                _ => &mut *pool,
+            };
+            schedule::matched(method, batch, workers, gpu)
+        });
+    }
     measure(
         study,
         work,
@@ -220,17 +257,32 @@ pub fn measure(
     mut cpu: impl FnMut(Method, bool, &Batch<'_>) -> Scores,
     mut gpu: impl FnMut(u32, &Batch<'_>) -> Scores + Send,
 ) -> Result<Vec<Value>, String> {
-    if let Work::Gaps { evaluation, .. } = work
-        && !matches!(
-            (study, evaluation),
-            (Study::Prescreen, false) | (Study::PrescreenEvaluation, true)
+    if study.matched() {
+        return Err("matched study requires the exact hardware dispatch".into());
+    }
+    trials(study, work, |method, batch| {
+        schedule::score(
+            method,
+            batch,
+            |recovery, b| cpu(method, recovery, b),
+            &mut gpu,
         )
+    })
+}
+
+fn trials(
+    study: Study,
+    work: Work,
+    mut score: impl FnMut(Method, &Batch<'_>) -> Result<schedule::Call, String>,
+) -> Result<Vec<Value>, String> {
+    if let Work::Gaps { evaluation, .. } = work
+        && study.gaps_split() != Some(evaluation)
     {
         return Err("wrong study for maize-gaps split".into());
     }
     let inputs = work.inputs()?;
     let (batch, checksum) = inputs.prepare()?;
-    let truth = cpu(Method::Single, false, &batch)?;
+    let truth = score(Method::Single, &batch)?.results;
     let costs = truth
         .iter()
         .enumerate()
@@ -249,12 +301,7 @@ pub fn measure(
         let mut calls = Vec::with_capacity(count);
         let start = Instant::now();
         for _ in 0..count {
-            calls.push(schedule::score(
-                method,
-                &batch,
-                |recovery, b| cpu(method, recovery, b),
-                &mut gpu,
-            )?);
+            calls.push(score(method, &batch)?);
         }
         let elapsed_ns = start.elapsed().as_nanos();
         for call in &calls {
@@ -283,9 +330,9 @@ pub fn measure(
             }));
         }
     }
-    if matches!(work, Work::Gaps { .. }) {
+    if matches!(work, Work::Gaps { .. }) && !study.matched() {
         let mut diagnostic =
-            prescreen::diagnostic(&batch, &costs, |b| cpu(Method::Single, false, b))?;
+            prescreen::diagnostic(&batch, &costs, |b| Ok(score(Method::Single, b)?.results))?;
         diagnostic["checksum"] = json!(checksum);
         records.push(diagnostic);
     }

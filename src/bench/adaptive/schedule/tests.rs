@@ -208,6 +208,29 @@ fn sketch_is_blind_to_ids_order_and_misleading_matches() {
 }
 
 #[test]
+fn length_bound_requires_proven_penalties_and_a_positive_gap() {
+    let long = [b'A'; 5001];
+    let unsupported = crate::GlobalAffine {
+        opening: 0,
+        extension: 1,
+    };
+    for d in [0, 63, 64, 287, 288, 289, 5000] {
+        let a = &long[..1];
+        let b = &long[..1 + d];
+        for (x, y) in [(a, b), (b, a)] {
+            let pair = Pair::new(13, x, y).unwrap();
+            assert!(!unsupported.exceeds_limit(&pair, 64));
+            for limit in [0, 64, 288, u32::MAX] {
+                assert_eq!(
+                    crate::GLOBAL.exceeds_limit(&pair, limit),
+                    d != 0 && d + 1 > limit as usize
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn length_proof_stops_at_the_inclusive_gpu_boundary() {
     let long = [b'A'; 5001];
     let b = Batch::new(vec![

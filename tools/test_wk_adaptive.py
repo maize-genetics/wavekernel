@@ -116,6 +116,35 @@ class Prescreen(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ownership"):
             gaps.report([self.runs[0], run], self.ac)
 
+    def test_length_matched_pilot(self):
+        path = wk_controls.EVIDENCE / "length-matched-dev.jsonl.gz"
+        self.assertEqual(maize_gaps.digest(path),
+                         "dffb61c8056b96f7daf74bb725294b246b080b4aaf0fcaab3e5fa1f97506217c")
+        rows = wk.load(path)
+        result = gaps.report([rows], diagnostic=True)
+        rendered = io.StringIO()
+        gaps.metrics(result, rendered)
+        self.assertEqual(rendered.getvalue(), (wk_controls.EVIDENCE / "length-matched-dev.tsv").read_text())
+        mixed = result["sessions"][0]["mixed"]["arms"]
+        for method, baseline in gaps.BASELINES.items():
+            a = mixed[method]
+            self.assertEqual((a["cpu"], a["gpu"], a["gpu_completed"], a["recovered"]),
+                             (118, 1930, 1908, 22))
+            self.assertEqual(a["gpu_completed"], mixed[baseline]["gpu_completed"])
+            self.assertEqual(a["diverted"], 0)
+            self.assertFalse(result["decisions"]["gap_288_999"][method]["beats_metal_first"])
+        with self.assertRaisesRegex(ValueError, "rested"):
+            gaps.report([rows])
+        bad = copy.deepcopy(rows)
+        bad[0]["engine_workers"]["metal"] = 4
+        with self.assertRaisesRegex(ValueError, "configuration"):
+            gaps.report([bad], diagnostic=True)
+        for row in rows:
+            if row.get("method") == "length_bypass4":
+                row["calls"][0]["gpu_completed"] += 1
+        with self.assertRaisesRegex(ValueError, "completion"):
+            gaps.report([rows], diagnostic=True)
+
     def test_masking_needs_both_controls_and_stable_power(self):
         # Artificial timings for the decision rule only.
         runs = copy.deepcopy(self.runs)

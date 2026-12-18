@@ -351,7 +351,7 @@ mod tests {
             for unique in [false, true] {
                 let mut stats = Stats::default();
                 for pair in &batch.pairs {
-                    if pair.query().len().abs_diff(pair.candidate().len()) < 288 {
+                    if !crate::GLOBAL.exceeds_limit(pair, crate::bench::capacity::CONTROL) {
                         route_cpu(pair, unique, &mut stats);
                     }
                 }

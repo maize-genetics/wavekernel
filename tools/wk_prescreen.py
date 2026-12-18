@@ -15,6 +15,9 @@ from wk_controls import check, load
 
 METHODS = ["single", "pool", "metal", "sketch_route", "length_bypass",
            "unmasked", "masked", "certified_pool", "certified_metal"]
+MATCHED = dict(single=1, pool4=4, metal4=4, length_bypass4=4,
+               pool=10, metal=10, length_bypass=10)
+BASELINES = {"length_bypass4": "metal4", "length_bypass": "metal"}
 CPU = ["single", "pool", "certified_pool"]
 ORACLES = {
     "development": "b604611ec6e5eefb216e79bd1a72527b7b080a6a7deb12cea31826a03d680d89",
@@ -48,14 +51,14 @@ def audit(arms, lengths, costs):
               "invalid capacity accounting")
         check(a.get("certified", []) == (certificates if m.startswith("certified") else []),
               "invalid certificates")
-        if m in CPU:
+        if m in CPU or m == "pool4":
             check(a["cpu"] == n, "missing CPU work")
-        elif m == "metal":
+        elif m in ("metal", "metal4"):
             check(a["gpu"] == n and a["recovered"] == misses, "Metal coverage")
         elif m == "sketch_route":
             mid = a["buckets"][2]
             check(sum(a["buckets"]) == n and a["gpu"] == (mid if mid >= 2048 else 0), "WK23")
-        elif m in ("length_bypass", "certified_metal"):
+        elif m in ("length_bypass", "length_bypass4", "certified_metal"):
             small = sum(c <= 288 for _, c in a.get("certified", []))
             check(a["cpu"] == bypass+small and a["recovered"] == misses-bypass, "length rule")
         else:
@@ -66,6 +69,8 @@ def audit(arms, lengths, costs):
                   and 0 <= s["capped"] <= s["weak"] <= s["screened"]
                   and a["cpu"] == bypass+s["shifted"]+s["low_coverage"]
                   and (m == "masked" or s["masked_seeds"] == 0), "invalid screen")
+        if "metal4" in arms and m.startswith(("metal", "length_bypass")):
+            check(a.get("gpu_completed") == completed == n-misses, "lost GPU completion")
         a.update(misses_avoided=misses-a["recovered"], diverted=n-misses-completed,
                  gpu_completed=completed, shortcuts=len(a.pop("certified", [])))
 
@@ -91,14 +96,20 @@ def collapse(row, checksum, lengths, costs):
 
 def report(runs, stability=(), diagnostic=False):
     h = runs[0][0]
-    evaluation = h["mode"] == "prescreen_evaluation"
+    matched = h["mode"] in ("length_matched", "length_matched_evaluation")
+    methods = list(MATCHED) if matched else METHODS
+    if matched:
+        check(h["workers"] == [4, 10] and h["revision"], "missing matched run metadata")
+    workers = MATCHED if matched else dict(single=1, pool=10, metal_recovery=4, split_shared_pool=10)
+    evaluation = h["mode"] in ("prescreen_evaluation", "length_matched_evaluation")
     split = "evaluation" if evaluation else "development"
     info, sizes = metadata(split)
     plan = [{"gaps": {"evaluation": evaluation, "cell": k}} for k in CELLS]
-    check(h["schema"] == "wavekernel-adaptive-v1" and h["mode"] in ("prescreen", "prescreen_evaluation")
-          and h["source"] == "maize_gaps_"+split and h["methods"] == METHODS and h["plan"] == plan
+    check(h["schema"] == "wavekernel-adaptive-v1"
+          and (matched or h["mode"] in ("prescreen", "prescreen_evaluation"))
+          and h["source"] == "maize_gaps_"+split and h["methods"] == methods and h["plan"] == plan
           and h["limits"] == [288] and h["encoding"] == "two_bit" and h["lanes"] == 64
-          and h["engine_workers"] == dict(single=1, pool=10, metal_recovery=4, split_shared_pool=10)
+          and h["engine_workers"] == workers
           and h["pairs_per_workgroup"] == 1 and h["warmups"] == 2 and h["trials"] == 10
           and h["timing"] == "paired_host_end_to_end" and not h["mock"] and h["backend"] == "Metal"
           and h["build"]["profile"] == "release" and h["parity_verified"] and h["host_label"],
@@ -138,9 +149,15 @@ def report(runs, stability=(), diagnostic=False):
                 costs = w["optimal_costs"]
                 check(w["work"] == work and w["checksum"] == key and len(costs) == info[name]["n"],
                       "wrong split or input")
-                expected = {m: frozen[key, m] for m in METHODS}
-                arms = adaptive.cell(rows, METHODS, w, expected, 1)
+                expected = {m: frozen[key, m] for m in methods}
+                arms = adaptive.cell(rows, methods, w, expected, 1)
                 audit(arms, sizes[name], costs)
+                if matched:
+                    # Nearest-rank p95 over ten outer wall timers is the maximum.
+                    for a in arms.values():
+                        a["p95_ns"] = a["max_ns"] = a["ns"]["max"]
+                    cells[name] = dict(n=len(costs), arms=arms)
+                    continue
                 row = next(rows, None)
                 diag = collapse(row, key, sizes[name], costs)
                 check(bounds.setdefault(key, row["bounds"]) == row["bounds"], "changed proposals")
@@ -152,18 +169,44 @@ def report(runs, stability=(), diagnostic=False):
         arms = sessions[0][name]["arms"]
         def beats(m, targets):
             return all(s[name]["arms"][m]["vs"][t]["wins"] >= 8 for t in targets for s in sessions)
+        if matched:
+            decisions[name] = {
+                m: dict(beats_metal_first=stable and beats(m, [control]),
+                        beats_cpu=stable and arms[m]["gpu_completed"] > 0
+                        and beats(m, ["single", "pool4", "pool"]))
+                for m, control in BASELINES.items()
+            }
+            continue
         decisions[name] = dict(
             masking=not diagnostic and stable and arms["masked"]["gpu_completed"] > 0
                     and beats("masked", ["length_bypass", "unmasked"]),
             gpu_wins=[m for m in METHODS if stable and m not in CPU
                       and arms[m]["gpu_completed"] and beats(m, CPU)],
             cpu_shortcut=not diagnostic and stable_power and beats("certified_pool", ["single", "pool"]))
-    return dict(split=split, diagnostic=diagnostic, stable_power=stable_power,
-                stability=states, sessions=sessions, decisions=decisions)
+    result = dict(split=split, diagnostic=diagnostic, stable_power=stable_power,
+                  stability=states, sessions=sessions, decisions=decisions)
+    if matched:
+        result["methods"] = methods
+    return result
 
 
 def metrics(result, stream):
     writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
+    if result.get("methods") == list(MATCHED):
+        phases = "grouping_ns copy_ns cpu_ns dispatch_ns recovery_ns restore_ns".split()
+        writer.writerow("round cell n method workers median_ns p95_ns pairs_per_second bypassed "
+                        "submitted gpu_completed recovered median_ratio wins losses".split() + phases)
+        for i, cells in enumerate(result["sessions"], 1):
+            for name, cell in cells.items():
+                for m, a in cell["arms"].items():
+                    control = BASELINES.get(m)
+                    vs = a["vs"].get(control)
+                    paired = [vs["ratio"]["median"], vs["wins"], vs["losses"]] if vs else [""]*3
+                    writer.writerow([i, name, cell["n"], m, MATCHED[m], a["ns"]["median"],
+                                     a["p95_ns"], round(a["pairs_per_second"], 2),
+                                     a["cpu"] if control else 0, a["gpu"], a["gpu_completed"],
+                                     a["recovered"], *paired, *(a["median_call"].get(p, 0) for p in phases)])
+        return
     writer.writerow("round cell n method median_ns p95_ns pairs_per_second grouping_ns "
                     "gpu_completed recovered misses_avoided diverted certified post_cell_rss_kib".split())
     for i, cells in enumerate(result["sessions"], 1):
@@ -190,9 +233,9 @@ if __name__ == "__main__":
     elif args.detail:
         print(json.dumps(result, indent=2))
     else:
-        print("Median ms in order:", *METHODS)
+        print("Median ms in order:", *result.get("methods", METHODS))
         for session in result["sessions"]:
             for name, cell in session.items():
                 print(name, *(round(a["ns"]["median"]/1e6, 3) for a in cell["arms"].values()),
-                      cell["diagnostic"])
+                      cell.get("diagnostic", ""))
         print({k: v for k, v in result.items() if k != "sessions"})

@@ -10,7 +10,7 @@ import wk19
 
 class SelectionTests(unittest.TestCase):
     def test_evidence(self):
-        path = Path(__file__).resolve().parents[1] / "docs/handoffs/WK19-trials.jsonl.gz"
+        path = Path(__file__).resolve().parents[1] / "docs/handoffs/evidence/WK19-trials.jsonl.gz"
         with gzip.open(path, "rt") as stream:
             records = list(map(json.loads, stream))
         rows = wk19.report(iter(records))

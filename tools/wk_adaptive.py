@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from statistics import median
 
-from wk_controls import ROOT, check, compare, load, spread
+from wk_controls import EVIDENCE, check, compare, load, spread
 
 
 PILOTS = {
@@ -21,7 +21,7 @@ CPU = {"single", "pool"}
 
 def pilot(mode):
     name, digest = PILOTS[mode]
-    path = ROOT / f"{name}-pilot.jsonl.gz"
+    path = EVIDENCE / f"{name}-pilot.jsonl.gz"
     check(hashlib.sha256(path.read_bytes()).hexdigest() == digest, "changed pilot")
     return load(path)
 
@@ -30,7 +30,7 @@ def signature(call):
     stages = [(s["limit"], s["submitted"], s["misses"]) for s in call["stages"]]
     result = dict(cpu=call["cpu_assigned"], gpu=call["gpu_assigned"],
                   recovered=call["recovered"], buckets=call["buckets"], stages=stages)
-    for field in ("screen", "certified"):
+    for field in ("screen", "certified", "gpu_completed"):
         if field in call:
             result[field] = call[field]
     return result
@@ -69,6 +69,9 @@ def cell(rows, methods, expected, frozen, count):
     for m, ts in times.items():
         latencies = sorted(c["elapsed_ns"] for c in calls[m])
         phases = {k: median(c[k] for c in calls[m]) for k in calls[m][0] if k.endswith("_ns")}
+        if "gpu_completed" in frozen[m]:
+            phases["dispatch_ns"] = median(sum(s["dispatch_ns"] for s in c["stages"])
+                                           for c in calls[m])
         arms[m] = dict(**frozen[m], ns=spread(ts), pairs_per_second=median(n * 1e9 / t for t in ts),
                        p95_ns=latencies[math.ceil(.95 * len(latencies)) - 1], max_ns=latencies[-1],
                        median_call=phases, retries=sum(s[1] for s in frozen[m]["stages"][1:]),

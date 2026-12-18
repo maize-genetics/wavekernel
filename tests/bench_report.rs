@@ -945,6 +945,9 @@ fn invalid_bench_arguments_are_usage_errors() {
         &["bench", "--hybrid", "--workers", "4"],
         &["bench", "--prescreen", "--maize"],
         &["bench", "--prescreen", "--evaluation"],
+        &["bench", "--length-matched", "--evaluation"],
+        &["bench", "--length-matched", "--workers", "4"],
+        &["bench", "--length-matched", "--prescreen"],
         &["bench", "--hybrid", "--evaluation", "--parity-verified"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
@@ -966,6 +969,7 @@ fn no_backends_means_unavailable_not_fake_timings() {
         "--similarity",
         "--hybrid",
         "--prescreen",
+        "--length-matched",
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
             .args(["bench", mode])
@@ -979,7 +983,15 @@ fn no_backends_means_unavailable_not_fake_timings() {
             .collect();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["engine_workers"]["pool"], 10);
-        assert_eq!(rows[0]["engine_workers"]["metal_recovery"], 4);
+        if mode == "--length-matched" {
+            assert_eq!(rows[0]["workers"], serde_json::json!([4, 10]));
+            for method in ["pool", "metal", "length_bypass"] {
+                assert_eq!(rows[0]["engine_workers"][method], 10);
+                assert_eq!(rows[0]["engine_workers"][format!("{method}4")], 4);
+            }
+        } else {
+            assert_eq!(rows[0]["engine_workers"]["metal_recovery"], 4);
+        }
         assert_eq!(rows[1]["type"], "unavailable");
     }
     let selection = Command::new(env!("CARGO_BIN_EXE_wavekernel"))

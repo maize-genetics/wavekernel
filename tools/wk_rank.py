@@ -10,7 +10,7 @@ from statistics import median
 
 from check_wk24 import LOCK, ORACLE, ORACLE_SHA, PANEL, digest, read, require
 
-PILOT = Path("docs/handoffs/WK25-26-pilot.jsonl.gz")
+PILOT = Path("docs/handoffs/evidence/WK25-26-pilot.jsonl.gz")
 SHA = "db69e0e016c5b36ca52f52ad282002f948ee9a123d5aa477f6b0ac81e5173630"
 EVALUATION = "97032ddee496b328092fb0bf43b79c7da64e79fd0a164f9b771734829c017276"
 SYNTHETIC = {"boundary": [65, 65, 64, 63, 63], "all_miss": [70, 69, 65, 66, 65],

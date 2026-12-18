@@ -9,7 +9,7 @@ from maize_panel import ROOT
 from wk16 import ranking, read, report, timings, verify
 
 
-RUNS = ROOT / "docs/handoffs"
+RUNS = ROOT / "docs/handoffs/evidence"
 SCORES = RUNS / "WK16-scores.jsonl"
 TIMINGS = RUNS / "WK16-timings.jsonl"
 

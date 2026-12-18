@@ -59,6 +59,40 @@ fn fixed_minimum_matches_exhaustive_wfa2_and_cpu_misses() {
 }
 
 #[test]
+fn routed_scores_preserve_every_raw_completion_and_order() {
+    let a = [b'A'; 5001];
+    let mut pairs = vec![Pair::new(77, &a[..300], &[b'T'; 300]).unwrap()];
+    for d in [288, 0, 63, 289, 287, 64, 5000] {
+        let (x, y) = (&a[..1], &a[..1 + d]);
+        for (q, c) in [(x, y), (y, x)] {
+            pairs.push(Pair::new(u32::MAX - pairs.len() as u32, q, c).unwrap());
+        }
+    }
+    let batch = Batch::new(pairs.clone()).unwrap();
+    let truth = CpuScorer::new(1).unwrap().score(&batch).unwrap();
+    for limit in [64, 288] {
+        let gpu = GpuScorer::with_extension_limit(Extension::TwoBit, limit).unwrap();
+        let mut scorer = ExactScorer::with_gpu(gpu, 4).unwrap();
+        let control = scorer.score(&batch).unwrap();
+        let routed = scorer.score_with_length_bypass(&batch).unwrap();
+        assert_eq!(control.results, truth);
+        assert_eq!(routed.results, truth);
+        let mut bypassed = 0;
+        for (pair, raw) in pairs.iter().zip(&control.raw_gpu) {
+            if pair.query().len().abs_diff(pair.candidate().len()) >= limit as usize {
+                assert_eq!(raw.score, Score::OverLimit);
+                bypassed += 1;
+            }
+        }
+        assert_eq!(routed.bypassed, bypassed);
+        assert_eq!(routed.submitted, pairs.len() - bypassed);
+        assert_eq!(routed.gpu_completed, control.gpu_completed);
+        assert_eq!(routed.recovered, 1);
+        assert_eq!(routed.recovered + bypassed, control.fallback_count);
+    }
+}
+
+#[test]
 fn adaptive_all_score_arms_match_inline_wfa2() {
     let mut single = CpuScorer::new(1).unwrap();
     let mut pool = CpuScorer::new(10).unwrap();
@@ -72,6 +106,7 @@ fn adaptive_all_score_arms_match_inline_wfa2() {
         Study::Similarity,
         Study::Hybrid,
         Study::Prescreen,
+        Study::LengthMatched,
     ] {
         let work = Work::Control(Control {
             cell: Cell {

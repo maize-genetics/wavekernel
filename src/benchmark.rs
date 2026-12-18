@@ -103,6 +103,9 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             "--similarity" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Similarity)),
             "--hybrid" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Hybrid)),
             "--prescreen" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Prescreen)),
+            "--length-matched" if mode.is_none() => {
+                mode = Some(Mode::Adaptive(Study::LengthMatched))
+            }
             "--evaluation" if !evaluation => evaluation = true,
             "--workers" if workers.is_none() => {
                 workers = Some(args.next()?.to_str()?.parse().ok()?)
@@ -115,6 +118,9 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
     let mode = match (mode?, evaluation, verified) {
         (Mode::Adaptive(Study::Prescreen), true, true) => {
             Mode::Adaptive(Study::PrescreenEvaluation)
+        }
+        (Mode::Adaptive(Study::LengthMatched), true, true) => {
+            Mode::Adaptive(Study::LengthMatchedEvaluation)
         }
         (_, true, _) => return None,
         (mode, false, _) => mode,
@@ -265,8 +271,8 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         header["limits"] = json!(study.limits());
         header["source"] = json!(match study {
             Study::Progressive => "synthetic",
-            Study::Prescreen => "maize_gaps_development",
-            Study::PrescreenEvaluation => "maize_gaps_evaluation",
+            Study::Prescreen | Study::LengthMatched => "maize_gaps_development",
+            Study::PrescreenEvaluation | Study::LengthMatchedEvaluation => "maize_gaps_evaluation",
             _ => "synthetic_and_wk24_development",
         });
         header["seed"] = Value::Null;
@@ -275,6 +281,17 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         header["timing"] = json!("paired_host_end_to_end");
         header["engine_workers"]["metal_recovery"] = json!(crossover::RECOVERY);
         header["engine_workers"]["split_shared_pool"] = json!(config.workers);
+        if study.matched() {
+            let four = crossover::RECOVERY;
+            let ten = config.workers;
+            header["workers"] = json!([four, ten]);
+            header["engine_workers"] = json!({
+                "single":1, "pool4":four, "metal4":four, "length_bypass4":four,
+                "pool":ten, "metal":ten, "length_bypass":ten
+            });
+            header["revision"] = json!(command("git", &["rev-parse", "HEAD"]));
+            header["modified"] = json!(command("git", &["status", "--porcelain", "--", "src"]));
+        }
         header["warmups"] = json!(2);
     } else if matches!(config.mode, Mode::PackedLimits | Mode::MetalVariance) {
         let variance = config.mode == Mode::MetalVariance;

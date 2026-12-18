@@ -30,7 +30,7 @@ high-recovery stress case accounts for most of the gap. This rejects
 the tested policy, not every possible mix. All 880 timed records
 agreed with WFA2. Peak process RSS was 216 MB with all engines present.
 See [WK19](../handoffs/WK19.md) for quartiles, misses, costs, route
-reasons, commands and [per-batch results](../handoffs/WK19-results.tsv).
+reasons, commands and [per-batch results](../handoffs/evidence/WK19-results.tsv).
 
 ## What to retain
 
