@@ -14,7 +14,9 @@ not the final recommendation.
 [1. Foundations](#epic-1--scoring-foundations) ·
 [2. Metal](#epic-2--metal-performance-and-backend-selection) ·
 [3. Long windows and ranking](#epic-3--long-windows-and-exact-ranking) ·
-[4. CPU policy and method](#epic-4--cpu-policy-metal-scaling-and-method)
+[4. CPU policy and method](#epic-4--cpu-policy-metal-scaling-and-method) ·
+[5. Long sequences](#epic-5--long-sequences) ·
+[6. Maize and FASTA](#epic-6--maize-and-fasta)
 
 ## Epic 1 · Scoring foundations
 
@@ -98,6 +100,17 @@ not the final recommendation.
 - [P3 · CPU profiling, scratch reuse and tighter bands](epic-4/P3-cpu-profile.md)
 - [P4 · Rust CPU policies and minimum-only ranking](epic-4/P4-rust-api.md)
 - [P5 · Method, prior work and limits](epic-4/P5-method.md)
+
+## Epic 5 · Long sequences
+
+[Brief](epic-5/wavekernel-100kb-handoff.md) · [CPU baseline](epic-5/P1-cpu-baseline.md) ·
+[Checked paths](epic-5/P2-checked-paths.md) · [Maize panel](epic-5/P6-maize.md) ·
+[Scale](epic-5/P7-scale.md)
+
+## Epic 6 · Maize and FASTA
+
+[Brief](epic-6/wavekernel-epic-6-handoff.md) · [P1 · Loci](epic-6/P1-maize.md) ·
+[P2 · Anchors](epic-6/P2-anchors.md) · [P3 · FASTA command](epic-6/P3-cli.md)
 
 ## Evidence and maintenance
 

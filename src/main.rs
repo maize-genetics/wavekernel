@@ -1,3 +1,4 @@
+mod align;
 mod benchmark;
 #[cfg(all(feature = "gpu", feature = "wfa2"))]
 mod demo;
@@ -7,6 +8,7 @@ use std::{env, process::ExitCode};
 const HELP: &str = concat!(
     env!("CARGO_PKG_DESCRIPTION"),
     "\n\nUsage: wavekernel [OPTIONS]
+       wavekernel align --reference FILE --query FILE [OPTIONS]
        wavekernel demo
        wavekernel bench (--smoke | --full) [--workers N] [--maize] [--parity-verified]
        wavekernel bench --profile-metal [--workers N]
@@ -33,6 +35,8 @@ const HELP: &str = concat!(
 Options:
   -h, --help     Print help
   -V, --version  Print version
+
+  align          Align corresponding FASTA records on CPU (--features wfa2; see align --help)
 
 Demo and timed benchmarks require --features gpu,wfa2.
   demo               Rank fixed maize candidates and show all minimum-cost ties
@@ -82,6 +86,9 @@ Benchmarks write JSON Lines to stdout.
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let first = args.next();
+    if first.as_deref().is_some_and(|arg| arg == "align") {
+        return align::run(args);
+    }
     if first.as_deref().is_some_and(|arg| arg == "bench") {
         return benchmark::run(args);
     }

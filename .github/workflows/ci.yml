@@ -32,7 +32,9 @@ jobs:
       - run: python3 -B tools/test_wk_adaptive.py
       - run: python3 -B tools/test_wk24.py
       - run: python3 -B tools/test_wk_rank.py
-      - run: cargo test --locked --release --features wfa2 --lib --test reference
+      - run: cargo test --locked --release --features wfa2 --lib --test reference --test align
+      - name: Replay FASTA CLI development checks without local assemblies
+        run: python3 -B tools/wk_long_cli.py replay docs/handoffs/epic-6/P3-cli-01.jsonl
       - run: cargo test --locked --release --features wfa2 --example wk24 --example wk_rank
       - name: Replay a fresh CPU ranking run on development
         run: |

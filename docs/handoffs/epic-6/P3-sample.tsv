@@ -1,0 +1,4 @@
+pair_id	query_id	reference_id	query_len	reference_len	cost	query_end	reference_end	cigar
+0	q0	r0	5	3	3	5	3	1=2I2=
+1	q1	r1	3	5	3	3	5	1=2D2=
+2	q2	r2	4	4	1	4	4	1=1X2=

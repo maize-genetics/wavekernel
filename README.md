@@ -33,6 +33,23 @@ cargo run --locked -- --help
 
 See [WK03](docs/handoffs/epic-1/WK03.md) to build the optional WFA2 CPU reference or reproduce the maize panel.
 
+## Align two FASTA files on CPU
+
+Choose corresponding intervals, strand and endpoints first. This is global
+alignment, not mapping or local search. Record 1 pairs with record 1, etc.
+Use nonempty A/C/G/T sequences up to 100,000 bases each (plain or gzip).
+
+```sh
+cargo build --locked --release --features wfa2
+target/release/wavekernel align --reference B73.fa --query CML247.fa.gz \
+  --pairing order --threads 4 --cigar --output paths.tsv
+```
+
+B73 is the reference here. Omit `--cigar` for scores only. Lower costs
+are better. Use a new output path, or omit `--output` for stdout and
+check the exit status. See the [usage guide](docs/handoffs/epic-6/P3-cli.md)
+and [sample TSV](docs/handoffs/epic-6/P3-sample.tsv).
+
 ## Exact CPU scoring from Rust
 
 Enable `wfa2` on a local path dependency. No Metal device, benchmark
