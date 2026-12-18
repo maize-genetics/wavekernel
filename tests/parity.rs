@@ -107,6 +107,7 @@ fn adaptive_all_score_arms_match_inline_wfa2() {
         Study::Hybrid,
         Study::Prescreen,
         Study::LengthMatched,
+        Study::IndexReuse,
     ] {
         let work = Work::Control(Control {
             cell: Cell {

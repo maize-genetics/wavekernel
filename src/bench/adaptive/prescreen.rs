@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, fs, time::Instant};
 
+pub(super) mod reuse;
+
 pub(super) const CELLS: &[&str] = &[
     "gap_50_287",
     "gap_288_999",
@@ -71,7 +73,7 @@ fn words(bases: &[u8]) -> impl Iterator<Item = u64> + '_ {
         .skip(K - 1)
 }
 
-#[derive(Default, Serialize)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub(super) struct Stats {
     screened: usize,
     query_bases: usize,
@@ -89,8 +91,6 @@ struct Occurrences {
     candidate: Vec<usize>,
 }
 
-// For equal q, visit c in descending order: a strictly increasing chain
-// can then never use two matches for a single query position.
 fn chain(pair: &Pair<'_>, unique: bool, stats: &mut Stats) -> Vec<Anchor> {
     let q = pair.query();
     let mut index: HashMap<u64, Occurrences> = HashMap::with_capacity(q.len() / STEP + 1);
@@ -111,20 +111,33 @@ fn chain(pair: &Pair<'_>, unique: bool, stats: &mut Stats) -> Vec<Anchor> {
             o.candidate.push(j);
         }
     }
+    let rows = words(q).enumerate().step_by(STEP).map(|(i, key)| {
+        let o = &index[&key];
+        (i, o.query > 1, o.candidate.as_slice())
+    });
+    longest(rows, unique, stats)
+}
+
+// For equal q, visit c in descending order: a strictly increasing chain
+// can then never use two matches for a single query position.
+fn longest<'a>(
+    rows: impl Iterator<Item = (usize, bool, &'a [usize])>,
+    unique: bool,
+    stats: &mut Stats,
+) -> Vec<Anchor> {
     let mut hits: Vec<Anchor> = Vec::new();
     let mut tails: Vec<usize> = Vec::new();
     let mut prev = Vec::new();
-    for (i, key) in words(q).enumerate().step_by(STEP) {
-        let o = &index[&key];
-        if unique && (o.query > 1 || o.candidate.len() > 1) {
+    for (i, repeated, matches) in rows {
+        if unique && (repeated || matches.len() > 1) {
             stats.masked_seeds += 1;
             continue;
         }
-        if hits.len() + o.candidate.len() > HIT_CAP {
+        if matches.len() > HIT_CAP - hits.len() {
             stats.capped += 1;
             return vec![];
         }
-        for &j in o.candidate.iter().rev() {
+        for &j in matches.iter().rev() {
             let p = tails.partition_point(|&t| hits[t].1 < j);
             prev.push(p.checked_sub(1).map(|k| tails[k]));
             if p == tails.len() {
@@ -252,17 +265,20 @@ pub(super) fn diagnostic(
 }
 
 pub(super) fn route_cpu(pair: &Pair<'_>, unique: bool, stats: &mut Stats) -> bool {
-    stats.screened += 1;
-    let n = pair.query().len();
-    stats.query_bases += n;
     let anchors = chain(pair, unique, stats);
+    decide(pair.query().len(), &anchors, stats)
+}
+
+fn decide(n: usize, anchors: &[Anchor], stats: &mut Stats) -> bool {
+    stats.screened += 1;
+    stats.query_bases += n;
     let covered = anchors.first().map_or(0, |_| K)
         + anchors
             .windows(2)
             .map(|w| K.min(w[1].0 - w[0].0))
             .sum::<usize>();
     stats.covered_bases += covered;
-    let Some((a, b)) = jump(&anchors) else {
+    let Some((a, b)) = jump(anchors) else {
         stats.weak += 1;
         return false;
     };

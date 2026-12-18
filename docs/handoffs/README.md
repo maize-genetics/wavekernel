@@ -7,6 +7,7 @@
 - [Assignment and priorities](wavekernel-prescreen-handoff.md)
 - [Original maize prescreen](maize-prescreen.md) and [frozen measurements](prescreen/metrics.tsv)
 - [P1: worker-matched length bypass](length-bypass.md) and [development timings](evidence/length-matched-dev.tsv)
+- [P2: reference-side index reuse](index-reuse.md) and [development timings](evidence/index-reuse-dev.tsv)
 
 ## Scoring and verification
 

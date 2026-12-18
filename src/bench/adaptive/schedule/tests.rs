@@ -270,6 +270,46 @@ fn length_proof_stops_at_the_inclusive_gpu_boundary() {
 }
 
 #[test]
+fn reused_queries_keep_order_through_bypass_and_recovery() {
+    let rows = fixture(&[0, 289, 288, 300, 4]);
+    let mut b = batch(&rows);
+    b.pairs.insert(2, Pair::new(31, b"", A).unwrap());
+    let oracle = |limit, sub: &Batch<'_>| {
+        let mut results = bounded(limit, sub)?;
+        for r in &mut results {
+            if r.id == 31 {
+                r.score = Score::Complete(385);
+            }
+        }
+        Ok(results)
+    };
+    let truth = oracle(u32::MAX, &b).unwrap();
+    for (unique, original, cold, warm) in [
+        (
+            false,
+            Method::Unmasked,
+            Method::ColdUnmasked,
+            Method::WarmUnmasked,
+        ),
+        (true, Method::Masked, Method::ColdMasked, Method::WarmMasked),
+    ] {
+        let expected = partition(original, &b);
+        let indexes = reuse::Indexes::build(&b, unique);
+        for (method, prepared) in [(cold, None), (warm, Some(&indexes))] {
+            let call =
+                score_with_indexes(method, &b, prepared, |_, sub| oracle(u32::MAX, sub), &mut {
+                    oracle
+                })
+                .unwrap();
+            assert_eq!(call.screen, expected.screen);
+            assert_eq!(call.stages[0].indices, expected.gpu);
+            assert_eq!((call.cpu_assigned, call.recovered), (1, 2));
+            call.verify(&truth).unwrap();
+        }
+    }
+}
+
+#[test]
 fn concurrent_jobs_overlap_and_join_before_all_miss_recovery() {
     let rows = fixture(&[0, 4, 2, 289, 300]);
     let b = batch(&rows);

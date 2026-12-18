@@ -103,6 +103,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             "--similarity" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Similarity)),
             "--hybrid" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Hybrid)),
             "--prescreen" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Prescreen)),
+            "--index-reuse" if mode.is_none() => mode = Some(Mode::Adaptive(Study::IndexReuse)),
             "--length-matched" if mode.is_none() => {
                 mode = Some(Mode::Adaptive(Study::LengthMatched))
             }
@@ -121,6 +122,9 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
         }
         (Mode::Adaptive(Study::LengthMatched), true, true) => {
             Mode::Adaptive(Study::LengthMatchedEvaluation)
+        }
+        (Mode::Adaptive(Study::IndexReuse), true, true) => {
+            Mode::Adaptive(Study::IndexReuseEvaluation)
         }
         (_, true, _) => return None,
         (mode, false, _) => mode,
@@ -272,7 +276,10 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         header["source"] = json!(match study {
             Study::Progressive => "synthetic",
             Study::Prescreen | Study::LengthMatched => "maize_gaps_development",
-            Study::PrescreenEvaluation | Study::LengthMatchedEvaluation => "maize_gaps_evaluation",
+            Study::IndexReuse => "maize_gaps_and_wk24_development_and_synthetic",
+            Study::PrescreenEvaluation
+            | Study::LengthMatchedEvaluation
+            | Study::IndexReuseEvaluation => "maize_gaps_evaluation",
             _ => "synthetic_and_wk24_development",
         });
         header["seed"] = Value::Null;
@@ -289,6 +296,11 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
                 "single":1, "pool4":four, "metal4":four, "length_bypass4":four,
                 "pool":ten, "metal":ten, "length_bypass":ten
             });
+        }
+        if study.reuse() {
+            header["engine_workers"]["metal_recovery"] = json!(config.workers);
+        }
+        if study.matched() || study.reuse() {
             header["revision"] = json!(command("git", &["rev-parse", "HEAD"]));
             header["modified"] = json!(command("git", &["status", "--porcelain", "--", "src"]));
         }

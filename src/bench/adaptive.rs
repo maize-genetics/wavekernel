@@ -3,6 +3,7 @@ mod prescreen;
 mod schedule;
 
 pub use prescreen::certified_gap;
+use prescreen::reuse;
 
 use super::{
     TRIALS, capacity, controls,
@@ -29,6 +30,8 @@ pub enum Study {
     PrescreenEvaluation,
     LengthMatched,
     LengthMatchedEvaluation,
+    IndexReuse,
+    IndexReuseEvaluation,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -52,17 +55,27 @@ pub enum Method {
     Pool4,
     Metal4,
     LengthBypass4,
+    ColdUnmasked,
+    ColdMasked,
+    WarmUnmasked,
+    WarmMasked,
 }
 
 impl Study {
+    pub fn reuse(self) -> bool {
+        matches!(self, Self::IndexReuse | Self::IndexReuseEvaluation)
+    }
+
     pub fn matched(self) -> bool {
         matches!(self, Self::LengthMatched | Self::LengthMatchedEvaluation)
     }
 
     fn gaps_split(self) -> Option<bool> {
         match self {
-            Self::Prescreen | Self::LengthMatched => Some(false),
-            Self::PrescreenEvaluation | Self::LengthMatchedEvaluation => Some(true),
+            Self::Prescreen | Self::LengthMatched | Self::IndexReuse => Some(false),
+            Self::PrescreenEvaluation
+            | Self::LengthMatchedEvaluation
+            | Self::IndexReuseEvaluation => Some(true),
             _ => None,
         }
     }
@@ -73,6 +86,17 @@ impl Study {
             Self::Progressive => &[Pool, Metal, Small, Restart],
             Self::Similarity => &[Single, Pool, Metal, LengthMetal, SketchMetal, SketchRoute],
             Self::Hybrid => &[Single, Pool, Metal, Sequential, Concurrent],
+            Self::IndexReuse | Self::IndexReuseEvaluation => &[
+                Single,
+                Pool,
+                LengthBypass,
+                Unmasked,
+                Masked,
+                ColdUnmasked,
+                ColdMasked,
+                WarmUnmasked,
+                WarmMasked,
+            ],
             Self::LengthMatched | Self::LengthMatchedEvaluation => &[
                 Single,
                 Pool4,
@@ -110,6 +134,11 @@ pub enum Work {
     Control(controls::Control),
     Repeats,
     Development(usize),
+    FounderPrefix {
+        bp: usize,
+        comparisons: usize,
+    },
+    SyntheticReuse(usize),
     Gaps {
         evaluation: bool,
         cell: &'static str,
@@ -118,10 +147,20 @@ pub enum Work {
 
 pub fn plan(study: Study) -> Vec<Work> {
     if let Some(evaluation) = study.gaps_split() {
-        return prescreen::CELLS
+        let mut plan: Vec<_> = prescreen::CELLS
             .iter()
             .map(|&cell| Work::Gaps { evaluation, cell })
             .collect();
+        if study == Study::IndexReuse {
+            for bp in [150, 1000] {
+                plan.push(Work::Development(bp));
+                for comparisons in [1, 2, 4, 8] {
+                    plan.push(Work::FounderPrefix { bp, comparisons });
+                }
+            }
+            plan.extend([1, 2, 4, 8, 16, 32].map(Work::SyntheticReuse));
+        }
+        return plan;
     }
     if study == Study::Progressive {
         let mut plan: Vec<_> = controls::plan(false)
@@ -185,12 +224,41 @@ impl Work {
                     })
                     .collect(),
             )),
-            Self::Development(bp) => {
+            Self::SyntheticReuse(comparisons) => {
+                // Fixed 32 queries, nested candidate prefixes, 1% substitutions.
+                use super::workload::splitmix64;
+                if ![1, 2, 4, 8, 16, 32].contains(&comparisons) {
+                    return Err("invalid synthetic reuse count".into());
+                }
+                let mut rows = Vec::new();
+                for group in 0..32 {
+                    let q: Vec<_> = std::iter::repeat_with(splitmix64(0x2000 + group))
+                        .take(4000)
+                        .map(|r| b"ACGT"[r as usize % 4])
+                        .collect();
+                    for j in 0..comparisons {
+                        let mut c = q.clone();
+                        let mut random = splitmix64(0x4000 + group * 32 + j as u64);
+                        for chunk in c.chunks_mut(100) {
+                            let b = &mut chunk[random() as usize % 100];
+                            *b = if *b == b'A' { b'C' } else { b'A' };
+                        }
+                        rows.push((q.clone(), c));
+                    }
+                }
+                Ok(Inputs(rows))
+            }
+            Self::Development(bp) | Self::FounderPrefix { bp, .. } => {
                 let groups = development::groups().map_err(|e| e.to_string())?;
+                // Hold the same twelve eight-way WK24 groups across the curve.
+                let prefix = match self {
+                    Self::FounderPrefix { comparisons, .. } => Some(comparisons),
+                    _ => None,
+                };
                 let rows: Vec<_> = groups
                     .into_iter()
-                    .filter(|g| g.bp == bp)
-                    .flat_map(|g| g.pairs)
+                    .filter(|g| g.bp == bp && (prefix.is_none() || g.pairs.len() == 8))
+                    .flat_map(|g| g.pairs.into_iter().take(prefix.unwrap_or(usize::MAX)))
                     .collect();
                 if rows.is_empty() {
                     return Err("missing WK24 development length".into());
@@ -217,7 +285,7 @@ pub fn measure_hardware(
             .iter_mut()
             .find(|p| p.score_limit() == capacity::CONTROL)
             .ok_or("missing Metal pipeline")?;
-        return trials(study, work, |method, batch| {
+        return trials(study, work, |method, batch, _| {
             let workers = match method {
                 Method::Single => &mut *single,
                 Method::Pool4 | Method::Metal4 | Method::LengthBypass4 => &mut *recovery,
@@ -232,6 +300,7 @@ pub fn measure_hardware(
         |method, recovering, batch| {
             let cpu = match method {
                 Method::Single => &mut *single,
+                _ if study.reuse() => &mut *pool,
                 Method::Sequential | Method::Concurrent => &mut *pool,
                 _ if recovering => &mut *recovery,
                 _ => &mut *pool,
@@ -260,10 +329,11 @@ pub fn measure(
     if study.matched() {
         return Err("matched study requires the exact hardware dispatch".into());
     }
-    trials(study, work, |method, batch| {
-        schedule::score(
+    trials(study, work, |method, batch, warm| {
+        schedule::score_with_indexes(
             method,
             batch,
+            warm,
             |recovery, b| cpu(method, recovery, b),
             &mut gpu,
         )
@@ -273,7 +343,11 @@ pub fn measure(
 fn trials(
     study: Study,
     work: Work,
-    mut score: impl FnMut(Method, &Batch<'_>) -> Result<schedule::Call, String>,
+    mut score: impl FnMut(
+        Method,
+        &Batch<'_>,
+        Option<&reuse::Indexes<'_>>,
+    ) -> Result<schedule::Call, String>,
 ) -> Result<Vec<Value>, String> {
     if let Work::Gaps { evaluation, .. } = work
         && study.gaps_split() != Some(evaluation)
@@ -282,7 +356,7 @@ fn trials(
     }
     let inputs = work.inputs()?;
     let (batch, checksum) = inputs.prepare()?;
-    let truth = score(Method::Single, &batch)?.results;
+    let truth = score(Method::Single, &batch, None)?.results;
     let costs = truth
         .iter()
         .enumerate()
@@ -297,11 +371,22 @@ fn trials(
     let mut records = vec![json!({
         "type":"workload", "work":work, "checksum":checksum, "optimal_costs":costs
     })];
+    if study.reuse() {
+        reuse::verify(&batch)?;
+    }
     let mut run = |method, count| {
+        // Warm is a diagnostic with this exact batch pre-indexed. Never
+        // retain an index across calls or charge it to a different arm.
+        let warm = match method {
+            Method::WarmMasked | Method::WarmUnmasked => {
+                Some(reuse::Indexes::build(&batch, method == Method::WarmMasked))
+            }
+            _ => None,
+        };
         let mut calls = Vec::with_capacity(count);
         let start = Instant::now();
         for _ in 0..count {
-            calls.push(score(method, &batch)?);
+            calls.push(score(method, &batch, warm.as_ref())?);
         }
         let elapsed_ns = start.elapsed().as_nanos();
         for call in &calls {
@@ -330,9 +415,12 @@ fn trials(
             }));
         }
     }
-    if matches!(work, Work::Gaps { .. }) && !study.matched() {
-        let mut diagnostic =
-            prescreen::diagnostic(&batch, &costs, |b| Ok(score(Method::Single, b)?.results))?;
+    if matches!(study, Study::Prescreen | Study::PrescreenEvaluation)
+        && matches!(work, Work::Gaps { .. })
+    {
+        let mut diagnostic = prescreen::diagnostic(&batch, &costs, |b| {
+            Ok(score(Method::Single, b, None)?.results)
+        })?;
         diagnostic["checksum"] = json!(checksum);
         records.push(diagnostic);
     }

@@ -1,4 +1,4 @@
-use super::{MAX_BASES, MAX_PAIRS, Method, PROGRESSION, Scores, capacity, prescreen};
+use super::{MAX_BASES, MAX_PAIRS, Method, PROGRESSION, Scores, capacity, prescreen, reuse};
 use crate::{Batch, Pair, PairResult, Score};
 use serde::Serialize;
 use std::time::Instant;
@@ -119,6 +119,8 @@ pub(super) struct Call {
     gpu_completed: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     screen: Option<prescreen::Stats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    index: Option<reuse::Profile>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     certified: Vec<(usize, u32)>,
     buckets: [usize; 4],
@@ -275,9 +277,49 @@ pub(super) fn matched(
     })
 }
 
-pub(super) fn score(
+#[cfg(any(test, all(feature = "gpu", feature = "wfa2")))]
+fn score(
     method: Method,
     batch: &Batch<'_>,
+    cpu: impl FnMut(bool, &Batch<'_>) -> Scores,
+    gpu: &mut (impl FnMut(u32, &Batch<'_>) -> Scores + Send),
+) -> Result<Call, String> {
+    score_with_indexes(method, batch, None, cpu, gpu)
+}
+
+fn indexed_partition(
+    batch: &Batch<'_>,
+    unique: bool,
+    warm: Option<&reuse::Indexes<'_>>,
+) -> (Partition, reuse::Profile) {
+    let cold;
+    let (indexes, build_ns) = if let Some(indexes) = warm {
+        (indexes, 0)
+    } else {
+        let start = Instant::now();
+        cold = reuse::Indexes::build(batch, unique);
+        (&cold, start.elapsed().as_nanos())
+    };
+    let mut profile = indexes.profile(build_ns);
+    let mut stats = prescreen::Stats::default();
+    let mut plan = Partition::default();
+    for (i, pair) in batch.pairs.iter().enumerate() {
+        if crate::GLOBAL.exceeds_limit(pair, capacity::CONTROL)
+            || indexes.route_cpu(pair, &mut stats, &mut profile)
+        {
+            plan.cpu.push(i);
+        } else {
+            plan.gpu.push(i);
+        }
+    }
+    plan.screen = Some(stats);
+    (plan, profile)
+}
+
+pub(super) fn score_with_indexes(
+    method: Method,
+    batch: &Batch<'_>,
+    warm: Option<&reuse::Indexes<'_>>,
     mut cpu: impl FnMut(bool, &Batch<'_>) -> Scores,
     gpu: &mut (impl FnMut(u32, &Batch<'_>) -> Scores + Send),
 ) -> Result<Call, String> {
@@ -300,18 +342,28 @@ pub(super) fn score(
         _ => &[capacity::CONTROL],
     };
     let grouping = Instant::now();
+    let (plan, index) = match method {
+        Method::ColdMasked | Method::ColdUnmasked | Method::WarmMasked | Method::WarmUnmasked => {
+            let unique = matches!(method, Method::ColdMasked | Method::WarmMasked);
+            let (plan, profile) = indexed_partition(batch, unique, warm);
+            (plan, Some(profile))
+        }
+        _ => (partition(method, batch), None),
+    };
     let Partition {
         cpu: assigned,
         gpu: mut pending,
         sizes,
         screen,
         certified,
-    } = partition(method, batch);
+    } = plan;
+    let indexed = index.is_some();
     let mut call = Call {
         cpu_assigned: assigned.len() + certified.len(),
         gpu_assigned: pending.len(),
         buckets: sizes,
         screen,
+        index,
         certified,
         grouping_ns: grouping.elapsed().as_nanos(),
         results: batch
@@ -329,19 +381,20 @@ pub(super) fn score(
         call.results[i].score = Score::Complete(cost);
     }
     let left = subset(batch, &assigned);
-    let reordered = matches!(
-        method,
-        Method::LengthMetal
-            | Method::SketchMetal
-            | Method::SketchRoute
-            | Method::LengthBypass
-            | Method::Unmasked
-            | Method::Masked
-            | Method::CertifiedPool
-            | Method::CertifiedMetal
-            | Method::Sequential
-            | Method::Concurrent
-    )
+    let reordered = (indexed
+        || matches!(
+            method,
+            Method::LengthMetal
+                | Method::SketchMetal
+                | Method::SketchRoute
+                | Method::LengthBypass
+                | Method::Unmasked
+                | Method::Masked
+                | Method::CertifiedPool
+                | Method::CertifiedMetal
+                | Method::Sequential
+                | Method::Concurrent
+        ))
     .then(|| subset(batch, &pending));
     let right = reordered.as_ref().unwrap_or(batch);
     call.copy_ns = copy.elapsed().as_nanos();
