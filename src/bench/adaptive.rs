@@ -1,6 +1,8 @@
 //! Opt-in all-score experiments. Only the workload driver sees seeds and labels.
 #[cfg(feature = "wfa2")]
 mod p1;
+#[cfg(all(test, feature = "wfa2"))]
+mod p3;
 mod prescreen;
 mod schedule;
 

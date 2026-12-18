@@ -35,6 +35,7 @@
 
 - [Epic 4 P1 · Rested confirmation of the 2,000 bp CPU cutoff](epic4-p1.md)
 - [Epic 4 P2 · Matched tiled Metal scaling on development targets](epic4-p2.md)
+- [Epic 4 P3 · CPU profiling, scratch reuse and tighter bands](epic4-p3.md)
 - [M5 P2A · CPU excess-cost range development comparison](gap-range.md)
 - [M5 P2B · CPU crossover and capped restarts](gap-crossover.md)
 - [M5 P3 · Excess-cost CPU scoring with concurrent Metal](excess-overlap.md)

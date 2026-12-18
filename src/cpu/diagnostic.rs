@@ -4,6 +4,8 @@ use serde::Serialize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{cmp::Reverse, sync::Mutex, time::Instant};
 
+#[cfg(test)]
+pub(crate) use super::excess::p3;
 pub(crate) use super::excess::{eligible as excess_eligible, expanded as expanded_eligible};
 
 #[derive(Serialize)]
@@ -173,7 +175,7 @@ impl GapRange {
     }
 }
 
-fn parallel(
+pub(crate) fn parallel(
     cpu: &mut CpuScorer,
     batch: &Batch<'_>,
     trace: Option<&Trace>,

@@ -3,6 +3,8 @@
 use super::*;
 
 #[cfg(test)]
+pub(crate) mod p3;
+#[cfg(test)]
 mod tiled;
 
 // Restrict the experiment to the measured regime, never to IDs or known scores.
