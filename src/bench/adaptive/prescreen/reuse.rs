@@ -5,6 +5,9 @@ use super::{
 };
 use crate::bench::capacity::CONTROL;
 
+#[cfg(all(test, feature = "wfa2"))]
+pub(crate) mod long;
+
 struct QueryIndex {
     slots: HashMap<u64, usize>,
     // Every sampled position i*STEP, including repeated keys, in query order.
@@ -13,14 +16,16 @@ struct QueryIndex {
 }
 
 impl QueryIndex {
+    fn slot(slots: &mut HashMap<u64, usize>, key: u64) -> usize {
+        let next = slots.len();
+        *slots.entry(key).or_insert(next)
+    }
+
     fn new(query: &[u8], unique: bool) -> Self {
         let mut slots = HashMap::with_capacity(query.len() / STEP + 1);
         let samples = words(query)
             .step_by(STEP)
-            .map(|key| {
-                let next = slots.len();
-                *slots.entry(key).or_insert(next)
-            })
+            .map(|key| Self::slot(&mut slots, key))
             .collect();
         let counts = unique.then(|| {
             let mut counts = vec![0u8; slots.len()];

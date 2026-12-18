@@ -96,34 +96,34 @@ def payload(cmd):
         b"%d\t%s\t%s\n" % p for p in pairs(cmd))
 
 
-def patch_bytes():
+def patch_bytes(extra=()):
     from run_gap_range import source_patch
     return source_patch(["tools/wk_long.py", "tools/wk_paths.py", "tools/wk_long_excess.py",
                          "tools/test_wk_long_excess.py", "tools/wk_long_confirm.py",
-                         "tools/test_wk_long_confirm.py"])
+                         "tools/test_wk_long_confirm.py", *extra])
 
 
-def prepare(out):
+def prepare(out, *, extra=(), schema=SCHEMA, worker=ARGS, seed=SEED, cases=CASES, panels=PANELS):
     from run_gap_range import output
-    patch = patch_bytes()
+    patch = patch_bytes(extra)
     (out / "source.patch").write_bytes(patch)
     shutil.copyfile(wk.ROOT / "Cargo.lock", out / "Cargo.lock")
     artifacts = map(json.loads, subprocess.check_output(BUILD).splitlines())
     exe, = [r["executable"] for r in artifacts if r.get("executable")
             and r["target"]["name"] == "wavekernel" and r["profile"]["test"]]
     shutil.copy2(exe, out / "worker")
-    check(patch_bytes() == patch, "source changed during build")
-    return dict(schema=SCHEMA, build=BUILD, command=sys.argv, worker=ARGS, host=wk.host_info(),
+    check(patch_bytes(extra) == patch, "source changed during build")
+    return dict(schema=schema, build=BUILD, command=sys.argv, worker=worker, host=wk.host_info(),
                 revision=output("git", "rev-parse", "HEAD"), rustc=output("rustc", "-V"),
                 started_ns=time.time_ns(), timeout_s=wk.TIMEOUT, limit_bytes=wk.LIMIT,
                 files={f: sha((out/f).read_bytes()) for f in ("source.patch", "Cargo.lock", "worker")},
-                seed=SEED, cases=CASES, panels=PANELS)
+                seed=seed, cases=cases, panels=panels)
 
 
-def header(meta, schema):
-    check(meta["schema"] == schema and meta["build"] == BUILD and meta["worker"] == ARGS
-          and meta["seed"] == SEED and wk.encode(meta["cases"]) == wk.encode(CASES)
-          and meta["panels"] == PANELS and meta["timeout_s"] == wk.TIMEOUT
+def header(meta, schema, *, worker=ARGS, seed=SEED, cases=CASES, panels=PANELS):
+    check(meta["schema"] == schema and meta["build"] == BUILD and meta["worker"] == worker
+          and meta["seed"] == seed and wk.encode(meta["cases"]) == wk.encode(cases)
+          and meta["panels"] == panels and meta["timeout_s"] == wk.TIMEOUT
           and meta["limit_bytes"] == wk.LIMIT and meta["host"]["os"] and meta["host"]["power"]
           and meta["command"] and meta["rustc"] and positive(meta["started_ns"])
           and re.fullmatch("[0-9a-f]{40}", meta["revision"])
@@ -140,7 +140,10 @@ def compact(raw):
 
 @lru_cache(maxsize=None)
 def trimmed(i):
-    a, b = fixture(i)
+    return trim(*fixture(i))
+
+
+def trim(a, b):
     left = 0
     while left < len(b) and a[left] == b[left]:
         left += 1
@@ -150,14 +153,14 @@ def trimmed(i):
     return a[left:len(a)-right], b[left:len(b)-right]
 
 
-def trace_check(arm, pair, cost, t):
+def trace_check(arm, pair, cost, t, *, residual_pair=None):
     ident, q, c = pair
     n, m = max(len(q), len(c)), min(len(q), len(c))
     d = n-m
     a, b = (q, c) if len(q) >= len(c) else (c, q)
     pre = arm in ("reduce", "trim", "trim640")
     if pre:
-        a, b = trimmed(ident//2)
+        a, b = residual_pair if residual_pair is not None else trimmed(ident//2)
     residual = [len(b), len(a)] if len(q) < len(c) else [len(a), len(b)]
     minimum = 6001 if arm.endswith("6001") else 2000
     ceiling = 14000 if arm.startswith("old") else 100000

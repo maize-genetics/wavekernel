@@ -31,12 +31,16 @@ pub(in crate::bench::adaptive) struct Profile {
 // All occurrences of a selected key pass, even off-grid duplicates. No
 // second dense pass is necessary for strict two-sided masking.
 fn sample(bases: &[u8], rate: usize, out: &mut Vec<(usize, u64)>) {
-    let threshold = u64::MAX / rate as u64;
-    for (i, key) in words(bases).enumerate() {
-        if key.wrapping_mul(0x9e3779b97f4a7c15) <= threshold {
-            out.push((i, key));
-        }
+    for seed in selected(bases, rate) {
+        out.push(seed);
     }
+}
+
+pub(super) fn selected(bases: &[u8], rate: usize) -> impl Iterator<Item = (usize, u64)> + '_ {
+    let threshold = u64::MAX / rate as u64;
+    words(bases)
+        .enumerate()
+        .filter(move |&(_, key)| key.wrapping_mul(0x9e3779b97f4a7c15) <= threshold)
 }
 
 #[derive(Default)]

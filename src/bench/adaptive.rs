@@ -9,6 +9,8 @@ mod schedule;
 #[cfg(feature = "wfa2")]
 pub use p1::measure_p1;
 pub use prescreen::certified_gap;
+#[cfg(all(test, feature = "wfa2"))]
+pub(crate) use prescreen::reuse::long as long_screen;
 use prescreen::{reuse, sparse};
 #[cfg(feature = "wfa2")]
 pub use schedule::gap_range::{measure_gap_crossover, measure_gap_range};
