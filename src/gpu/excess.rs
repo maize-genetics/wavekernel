@@ -1,4 +1,4 @@
-//! P4 development only. No public backend or change to the total-score limit.
+//! Development only. No public backend or change to the total-score limit.
 use super::*;
 use crate::{
     PairResult, Score,
@@ -7,7 +7,9 @@ use crate::{
 };
 use std::time::Instant;
 
+mod chunks;
 mod pilot;
+mod scaling;
 
 const LANES: u32 = 256;
 const CAP: u32 = 640;
@@ -51,25 +53,19 @@ struct Tiled {
 }
 
 fn layout(cap: u32, limits: &wgpu::Limits) -> Result<(u32, u64), GpuError> {
+    let (pitch, bytes, count) = chunks::capacity(cap, limits)?;
+    if count < MAX_PAIRS {
+        return Err(GpuError::Unavailable("insufficient pilot capacity".into()));
+    }
+    Ok((pitch, bytes))
+}
+
+fn geometry(cap: u32) -> Result<(u32, u64), GpuError> {
     if !(1..=CAP).contains(&cap) {
         return Err(GpuError::Unavailable(format!("invalid excess cap {cap}")));
     }
     let pitch = 10_000 + 2 * (cap / 2) + 3;
     let bytes = u64::from(pitch) * 7 * 4;
-    if LANES > limits.max_compute_workgroup_size_x
-        || LANES > limits.max_compute_invocations_per_workgroup
-        || WORKGROUP_BYTES > limits.max_compute_workgroup_storage_size
-        || MAX_PAIRS as u32 > limits.max_compute_workgroups_per_dimension
-        || limits.max_storage_buffers_per_shader_stage < 4
-        || bytes * MAX_PAIRS as u64
-            > limits
-                .max_storage_buffer_binding_size
-                .min(limits.max_buffer_size)
-    {
-        return Err(GpuError::Unavailable(
-            "insufficient tiled pipeline limits".into(),
-        ));
-    }
     Ok((pitch, bytes))
 }
 
@@ -77,6 +73,16 @@ impl Tiled {
     fn new(cap: u32) -> Result<Self, GpuError> {
         let (device, queue, _) = open(false)?;
         let (pitch, bytes) = layout(cap, &device.limits())?;
+        Self::build(device, queue, cap, pitch, bytes)
+    }
+
+    fn build(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        cap: u32,
+        pitch: u32,
+        bytes: u64,
+    ) -> Result<Self, GpuError> {
         let shader = format!(
             "const BITS = 2u;\nconst CAP = {cap}u;\nconst LANES = {LANES}u;\nconst PITCH = {pitch}u;\n{}\n{}",
             include_str!("word.wgsl"),
