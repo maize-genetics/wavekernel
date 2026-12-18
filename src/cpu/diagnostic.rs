@@ -225,6 +225,62 @@ fn reordered(
 mod tests {
     use super::*;
 
+    // tools/wk_long_workers.py supplies only the strict development rows.
+    // Keep the instrumented pass out of ordinary CpuScorer timings.
+    #[test]
+    #[ignore = "Epic 6 P1 development worker; requires ordered TSV on stdin"]
+    fn strict_loci() -> Result<(), Box<dyn Error>> {
+        use serde_json::json;
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, stdin};
+
+        let mut input = String::new();
+        stdin().read_to_string(&mut input)?;
+        let (config, data) = input.split_once('\n').ok_or("missing configuration")?;
+        let (count, mode) = config.split_once(' ').ok_or("missing mode")?;
+        let count = count.parse::<usize>()?;
+        assert!(matches!(count, 1 | 4 | 10) && matches!(mode, "score" | "trace"));
+        let mut pairs = Vec::new();
+        for (i, line) in data.lines().enumerate() {
+            let mut fields = line.split('\t');
+            let id = fields.next().unwrap().parse::<u32>()?;
+            let q = fields.next().ok_or("missing query")?.as_bytes();
+            let c = fields.next().ok_or("missing candidate")?.as_bytes();
+            assert!(fields.next().is_none() && id as usize == i);
+            assert!(q.len() == 100_000 && c.len() <= 100_000);
+            pairs.push(Pair::new(id, q, c)?);
+        }
+        assert_eq!(pairs.len(), 16);
+        let batch = Batch::new(pairs)?;
+        let setup = Instant::now();
+        let mut cpu = CpuScorer::new(count)?;
+        let setup_ns = setup.elapsed().as_nanos();
+        let trace = (mode == "trace").then(|| Trace::new(count));
+        let start = Instant::now();
+        let scores = initial(&mut cpu, &batch, false, trace.as_ref(), start)?;
+        let elapsed_ns = start.elapsed().as_nanos();
+        let results: Vec<_> = scores
+            .iter()
+            .map(|r| match r.score {
+                Score::Complete(cost) => (r.id, cost),
+                _ => panic!("unresolved score"),
+            })
+            .collect();
+        let tasks: Vec<_> = trace.into_iter().flat_map(Trace::tasks).collect();
+        let mut digest = String::new();
+        for byte in Sha256::digest(data.as_bytes()) {
+            use std::fmt::Write;
+            write!(digest, "{byte:02x}")?;
+        }
+        let row = json!({
+            "workers": count, "mode": mode, "unit": "ns", "setup": setup_ns,
+            "elapsed": elapsed_ns, "results": results, "tasks": tasks,
+            "input_sha256": digest
+        });
+        println!("P1 {row}");
+        Ok(())
+    }
+
     #[test]
     fn excess_caps_are_inclusive_and_restart_only_the_intact_new_jobs() {
         let mut cpu = CpuScorer::new(4).unwrap();
