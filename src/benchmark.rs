@@ -105,6 +105,9 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             "--prescreen" if mode.is_none() => mode = Some(Mode::Adaptive(Study::Prescreen)),
             "--index-reuse" if mode.is_none() => mode = Some(Mode::Adaptive(Study::IndexReuse)),
             "--sparse-screen" if mode.is_none() => mode = Some(Mode::Adaptive(Study::SparseScreen)),
+            "--selective-screen" if mode.is_none() => {
+                mode = Some(Mode::Adaptive(Study::SelectiveScreen))
+            }
             "--length-matched" if mode.is_none() => {
                 mode = Some(Mode::Adaptive(Study::LengthMatched))
             }
@@ -129,6 +132,9 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
         }
         (Mode::Adaptive(Study::SparseScreen), true, true) => {
             Mode::Adaptive(Study::SparseScreenEvaluation)
+        }
+        (Mode::Adaptive(Study::SelectiveScreen), true, true) => {
+            Mode::Adaptive(Study::SelectiveScreenEvaluation)
         }
         (_, true, _) => return None,
         (mode, false, _) => mode,
@@ -279,13 +285,16 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         header["limits"] = json!(study.limits());
         header["source"] = json!(match study {
             Study::Progressive => "synthetic",
-            Study::Prescreen | Study::LengthMatched | Study::SparseScreen =>
-                "maize_gaps_development",
+            Study::Prescreen
+            | Study::LengthMatched
+            | Study::SparseScreen
+            | Study::SelectiveScreen => "maize_gaps_development",
             Study::IndexReuse => "maize_gaps_and_wk24_development_and_synthetic",
             Study::PrescreenEvaluation
             | Study::LengthMatchedEvaluation
             | Study::IndexReuseEvaluation
-            | Study::SparseScreenEvaluation => "maize_gaps_evaluation",
+            | Study::SparseScreenEvaluation
+            | Study::SelectiveScreenEvaluation => "maize_gaps_evaluation",
             _ => "synthetic_and_wk24_development",
         });
         header["seed"] = Value::Null;
@@ -303,13 +312,13 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
                 "pool":ten, "metal":ten, "length_bypass":ten
             });
         }
-        if study.reuse() || study.sparse() {
+        if study.reuse() || !study.offline_methods().is_empty() {
             header["engine_workers"]["metal_recovery"] = json!(config.workers);
         }
-        if study.sparse() {
-            header["offline_only"] = json!(["replay_unmasked", "replay_masked", "oracle_misses"]);
+        if !study.offline_methods().is_empty() {
+            header["offline_only"] = json!(study.offline_methods());
         }
-        if study.matched() || study.reuse() || study.sparse() {
+        if study.matched() || study.reuse() || !study.offline_methods().is_empty() {
             header["revision"] = json!(command("git", &["rev-parse", "HEAD"]));
             header["modified"] = json!(command("git", &["status", "--porcelain", "--", "src"]));
         }

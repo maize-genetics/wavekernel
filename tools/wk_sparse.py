@@ -48,7 +48,7 @@ def profile(method, calls, eligible, bases, samples):
     return result
 
 
-def summarize(cell, sizes, arms, calls, reference, key):
+def summarize(cell, sizes, arms, calls, reference, key, offline=OFFLINE):
     base = arms["length_bypass"]
     eligible = base["gpu"]
     bases = [sum(p[i] for p in sizes if abs(p[0]-p[1]) < 288) for i in (0, 1)]
@@ -68,7 +68,7 @@ def summarize(cell, sizes, arms, calls, reference, key):
             check(all(a[k] == old[k] for k in ("cpu", "gpu", "recovered", "buckets", "stages")),
                   "routing differs from frozen prescreen")
         phase = a["median_call"]
-        row = dict(cell=cell, method=method, offline=int(method in OFFLINE), pairs=len(sizes),
+        row = dict(cell=cell, method=method, offline=int(method in offline), pairs=len(sizes),
                    median_ns=a["ns"]["median"], p95_ns=a["ns"]["max"],
                    pairs_s=round(a["pairs_per_second"], 2), eligible=eligible,
                    eligible_misses=base["recovered"], gpu_completed=completed,
@@ -80,7 +80,8 @@ def summarize(cell, sizes, arms, calls, reference, key):
                                       for c in calls[method]))
         if method in SCREENS:
             row.update(profile(method, calls[method], eligible, bases, samples))
-        unmasked = "replay_unmasked" if method == "replay_masked" else method.removesuffix("_masked")
+        unmasked = {"replay_masked": "replay_unmasked", "masked": "unmasked"}.get(
+            method, method.removesuffix("_masked"))
         for label, control in [("length", "length_bypass"), ("pool", "pool"),
                                ("single", "single"), ("unmasked", unmasked)]:
             vs = a["vs"].get(control, {})
@@ -88,24 +89,25 @@ def summarize(cell, sizes, arms, calls, reference, key):
         yield row
 
 
-def report(run):
+def launch_cells(run, mode, methods, offline, controls):
+    """Shared validation for the worker-matched P3 and selective launches."""
     h = run[0]
-    evaluation = h["mode"] == "sparse_screen_evaluation"
+    evaluation = h["mode"] == mode+"_evaluation"
     split = "evaluation" if evaluation else "development"
-    check(h["mode"] in ("sparse_screen", "sparse_screen_evaluation")
+    check(h["mode"] in (mode, mode+"_evaluation")
           and h["schema"] == "wavekernel-adaptive-v1" and h["source"] == "maize_gaps_"+split
-          and h["methods"] == METHODS and h["offline_only"] == OFFLINE
+          and h["methods"] == methods and h["offline_only"] == offline
           and h["limits"] == [288] and h["encoding"] == "two_bit" and h["backend"] == "Metal"
           and h["lanes"] == 64 and h["pairs_per_workgroup"] == 1
           and h["build"]["profile"] == "release" and h["parity_verified"] and not h["mock"]
           and h["timing"] == "paired_host_end_to_end" and h["warmups"] == 2 and h["trials"] == 10
           and h["revision"] and h["binary_sha256"] and h["host_label"]
           and h["engine_workers"] == dict(single=1, pool=10, metal_recovery=10, split_shared_pool=10),
-          "invalid sparse configuration")
+          f"invalid {mode} configuration")
     workloads = [r for r in run if r["type"] == "workload"]
     check(sha(json.dumps(workloads, sort_keys=True, separators=(",", ":"))) == prescreen.ORACLES[split]
           and h["plan"] == [w["work"] for w in workloads], "wrong input or WFA2 oracle")
-    check(len(run) == 3 + len(CELLS)*(1 + len(METHODS)*10), "incomplete launch")
+    check(len(run) == 3 + len(CELLS)*(1 + len(methods)*10), "incomplete launch")
     check(all(r["type"] == "telemetry" and r["point"] == point
               for r, point in [(run[1], "before"), (run[-1], "after")]), "missing telemetry")
     archive = ROOT / "prescreen" / ("eval-a.jsonl.gz" if evaluation else "dev.jsonl.gz")
@@ -113,17 +115,20 @@ def report(run):
                  for r in load(archive) if r["type"] == "trial" and r["trial"] == 0}
     _, sizes = prescreen.metadata(split)
     rows = iter(run[2:-1])
-    output = []
     for w in workloads:
         cell = w["work"]["gaps"]["cell"]
-        trials = [next(rows) for _ in range(1 + len(METHODS)*10)]
-        calls = {m: [r["calls"][0] for r in trials[1:] if r["method"] == m] for m in METHODS}
+        trials = [next(rows) for _ in range(1 + len(methods)*10)]
+        calls = {m: [r["calls"][0] for r in trials[1:] if r["method"] == m] for m in methods}
         check(all(len(c) == 10 for c in calls.values()), "wrong trial counts")
         frozen = {m: adaptive.signature(c[0]) for m, c in calls.items()}
-        arms = adaptive.cell(iter(trials), METHODS, w, frozen, 1)
-        prescreen.audit({m: arms[m] for m in CONTROLS}, sizes[cell], w["optimal_costs"])
-        output.extend(summarize(cell, sizes[cell], arms, calls, reference, w["checksum"]))
-    return output
+        arms = adaptive.cell(iter(trials), methods, w, frozen, 1)
+        prescreen.audit({m: arms[m] for m in controls}, sizes[cell], w["optimal_costs"])
+        yield cell, sizes[cell], arms, calls, reference, w["checksum"], trials[1:]
+
+
+def report(run):
+    cells = launch_cells(run, "sparse_screen", METHODS, OFFLINE, CONTROLS)
+    return [row for *args, _ in cells for row in summarize(*args)]
 
 
 if __name__ == "__main__":

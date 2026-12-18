@@ -323,7 +323,7 @@ fn sparse_routes_preserve_length_bypass_and_recovery_in_input_order() {
         Ok(results)
     };
     let truth = oracle(u32::MAX, &b).unwrap();
-    let plans = offline(&b, &[288, 289, 385, 0, 300]);
+    let plans = offline(Study::SparseScreen, &b, &[288, 289, 385, 0, 300]);
     for &method in crate::bench::adaptive::Study::SparseScreen.methods() {
         if sparse::Screen::for_method(method).is_none() && !plans.contains_key(&method) {
             continue;
@@ -343,6 +343,75 @@ fn sparse_routes_preserve_length_bypass_and_recovery_in_input_order() {
             assert_eq!(call.stages[0].indices, [0, 1, 3, 4]);
             assert_eq!(call.recovered, 2);
         }
+    }
+}
+
+#[test]
+fn selective_respects_budget_and_breaks_ties_by_position() {
+    let q = crate::bench::workload::generate(6000, 71, 100, 1).0;
+    let mut c = q.clone();
+    c.drain(4000..4300);
+    c.splice(1500..1500, [b'C'; 300]);
+    let mut pairs = vec![Pair::new(0, b"", &q).unwrap()];
+    for i in 0..101 {
+        pairs.push(Pair::new(200 - i, &q, &c).unwrap());
+    }
+    let b = Batch::new(pairs).unwrap();
+    assert_eq!(sketch(&b.pairs[1]), 2);
+    let frozen = offline(Study::SelectiveScreen, &b, &[600; 102]);
+    for &m in Study::SelectiveScreen.methods() {
+        let Some((percent, _)) = selective::policy(m) else {
+            continue;
+        };
+        let plan = partition(m, &b);
+        assert_eq!(plan.cpu, (0..=percent).collect::<Vec<_>>());
+        assert_eq!(plan.gpu, (percent + 1..102).collect::<Vec<_>>());
+    }
+    for (method, n) in [
+        (Method::ReplaySketch, 1),
+        (Method::ReplaySelect10, 11),
+        (Method::ReplaySelect10Masked, 11),
+    ] {
+        assert_eq!(frozen[&method], (0..102).map(|i| i < n).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn selective_short_weak_and_capped_pairs_retain_length_route() {
+    // A long homopolymer prefix gives moderate sketch evidence, but
+    // overflows the hit cap (or leaves no unique anchors when masked).
+    let mut c = vec![b'T'; 4000];
+    c[..2000].fill(b'A');
+    let q = [b'A'; 4000];
+    let mut b = batch(&[]);
+    b.pairs.push(Pair::new(5, b"A", b"T").unwrap());
+    b.pairs.push(Pair::new(4, &q, &[b'T'; 4000]).unwrap());
+    b.pairs.push(Pair::new(3, &q, &c).unwrap());
+    b.pairs.push(Pair::new(2, &q, &q).unwrap());
+    assert_eq!(sketch(&b.pairs[2]), 2);
+    for m in [Method::Select25, Method::Select25Masked] {
+        let plan = partition(m, &b);
+        assert_eq!(plan.gpu, [0, 1, 2, 3]);
+        let stats = serde_json::to_value(plan.screen).unwrap();
+        assert_eq!(stats["weak"], 1);
+        assert_eq!(stats["capped"], usize::from(m == Method::Select25));
+    }
+}
+
+#[test]
+fn selective_sketch_routes_hard_pairs_and_preserves_recovery_order() {
+    let rows = fixture(&[0, 289, 380, 288]);
+    let b = batch(&rows);
+    assert!(matches!(sketch_hits(&b.pairs[1]), Some(6..=9)));
+    for m in [
+        Method::LengthSketch,
+        Method::Select10,
+        Method::Select25Masked,
+    ] {
+        let call = score(m, &b, cpu, &mut bounded).unwrap();
+        assert_eq!(call.stages[0].indices, [0, 2]);
+        assert_eq!(call.recovered, 1);
+        call.verify(&cpu(false, &b).unwrap()).unwrap();
     }
 }
 

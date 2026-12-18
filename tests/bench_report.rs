@@ -953,6 +953,9 @@ fn invalid_bench_arguments_are_usage_errors() {
         &["bench", "--sparse-screen", "--evaluation"],
         &["bench", "--sparse-screen", "--workers", "4"],
         &["bench", "--sparse-screen", "--prescreen"],
+        &["bench", "--selective-screen", "--evaluation"],
+        &["bench", "--selective-screen", "--workers", "4"],
+        &["bench", "--selective-screen", "--sparse-screen"],
         &["bench", "--hybrid", "--evaluation", "--parity-verified"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
@@ -977,6 +980,7 @@ fn no_backends_means_unavailable_not_fake_timings() {
         "--length-matched",
         "--index-reuse",
         "--sparse-screen",
+        "--selective-screen",
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
             .args(["bench", mode])
@@ -999,10 +1003,14 @@ fn no_backends_means_unavailable_not_fake_timings() {
         } else if mode == "--index-reuse" {
             assert_eq!(rows[0]["engine_workers"]["metal_recovery"], 10);
             assert_eq!(rows[0]["plan"].as_array().unwrap().len(), 25);
-        } else if mode == "--sparse-screen" {
+        } else if matches!(mode, "--sparse-screen" | "--selective-screen") {
             assert_eq!(rows[0]["engine_workers"]["metal_recovery"], 10);
             assert_eq!(rows[0]["plan"].as_array().unwrap().len(), 9);
-            assert_eq!(rows[0]["offline_only"].as_array().unwrap().len(), 3);
+            let diagnostics = if mode == "--selective-screen" { 6 } else { 3 };
+            assert_eq!(
+                rows[0]["offline_only"].as_array().unwrap().len(),
+                diagnostics
+            );
         } else {
             assert_eq!(rows[0]["engine_workers"]["metal_recovery"], 4);
         }

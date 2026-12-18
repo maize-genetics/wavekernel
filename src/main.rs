@@ -24,7 +24,7 @@ const HELP: &str = concat!(
        wavekernel bench (--structural | --structural-50k) (1 | 2) [--parity-verified]
        wavekernel bench (--preprocess | --preprocess-50k) (1 | 2) [--parity-verified]
        wavekernel bench (--progressive | --similarity | --hybrid) [--parity-verified]
-       wavekernel bench (--prescreen | --length-matched | --index-reuse | --sparse-screen) [--parity-verified [--evaluation]]
+       wavekernel bench (--prescreen | --length-matched | --index-reuse | --sparse-screen | --selective-screen) [--parity-verified [--evaluation]]
 
 Options:
   -h, --help     Print help
@@ -60,6 +60,7 @@ Benchmarks write JSON Lines to stdout.
   --length-matched   Compare Metal-first and length bypass with 4 and 10 workers
   --index-reuse      Compare one-off and grouped forward query indexes
   --sparse-screen    Compare sparse chains and containment with length and WK23
+  --selective-screen Compare CPU sketch and capped chaining before bounded Metal
   --evaluation       Use frozen maize-gaps evaluation only after release parity
   --workers N        CPU pool and recovery workers (default 4, minimum 2)
   --maize            Frozen development inputs instead of synthetic inputs

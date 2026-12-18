@@ -34,6 +34,8 @@ pub enum Study {
     IndexReuseEvaluation,
     SparseScreen,
     SparseScreenEvaluation,
+    SelectiveScreen,
+    SelectiveScreenEvaluation,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
@@ -72,9 +74,46 @@ pub enum Method {
     Chain64Masked,
     Containment64,
     Containment64Masked,
+    LengthSketch,
+    Select1,
+    Select1Masked,
+    Select5,
+    Select5Masked,
+    Select10,
+    Select10Masked,
+    Select25,
+    Select25Masked,
+    ReplaySketch,
+    ReplaySelect10,
+    ReplaySelect10Masked,
 }
 
 impl Study {
+    pub fn selective(self) -> bool {
+        matches!(
+            self,
+            Self::SelectiveScreen | Self::SelectiveScreenEvaluation
+        )
+    }
+
+    pub fn offline_methods(self) -> &'static [Method] {
+        use Method::*;
+        if self.selective() {
+            &[
+                ReplayUnmasked,
+                ReplayMasked,
+                OracleMisses,
+                ReplaySketch,
+                ReplaySelect10,
+                ReplaySelect10Masked,
+            ]
+        } else if self.sparse() {
+            &[ReplayUnmasked, ReplayMasked, OracleMisses]
+        } else {
+            &[]
+        }
+    }
+
     pub fn sparse(self) -> bool {
         matches!(self, Self::SparseScreen | Self::SparseScreenEvaluation)
     }
@@ -89,13 +128,16 @@ impl Study {
 
     fn gaps_split(self) -> Option<bool> {
         match self {
-            Self::Prescreen | Self::LengthMatched | Self::IndexReuse | Self::SparseScreen => {
-                Some(false)
-            }
+            Self::Prescreen
+            | Self::LengthMatched
+            | Self::IndexReuse
+            | Self::SparseScreen
+            | Self::SelectiveScreen => Some(false),
             Self::PrescreenEvaluation
             | Self::LengthMatchedEvaluation
             | Self::IndexReuseEvaluation
-            | Self::SparseScreenEvaluation => Some(true),
+            | Self::SparseScreenEvaluation
+            | Self::SelectiveScreenEvaluation => Some(true),
             _ => None,
         }
     }
@@ -106,6 +148,28 @@ impl Study {
             Self::Progressive => &[Pool, Metal, Small, Restart],
             Self::Similarity => &[Single, Pool, Metal, LengthMetal, SketchMetal, SketchRoute],
             Self::Hybrid => &[Single, Pool, Metal, Sequential, Concurrent],
+            Self::SelectiveScreen | Self::SelectiveScreenEvaluation => &[
+                Single,
+                Pool,
+                LengthBypass,
+                LengthSketch,
+                Select1,
+                Select1Masked,
+                Select5,
+                Select5Masked,
+                Select10,
+                Select10Masked,
+                Select25,
+                Select25Masked,
+                Unmasked,
+                Masked,
+                ReplayUnmasked,
+                ReplayMasked,
+                OracleMisses,
+                ReplaySketch,
+                ReplaySelect10,
+                ReplaySelect10Masked,
+            ],
             Self::SparseScreen | Self::SparseScreenEvaluation => &[
                 Single,
                 Pool,
@@ -337,7 +401,7 @@ pub fn measure_hardware(
         |method, recovering, batch| {
             let cpu = match method {
                 Method::Single => &mut *single,
-                _ if study.reuse() || study.sparse() => &mut *pool,
+                _ if study.reuse() || study.sparse() || study.selective() => &mut *pool,
                 Method::Sequential | Method::Concurrent => &mut *pool,
                 _ if recovering => &mut *recovery,
                 _ => &mut *pool,
@@ -407,9 +471,8 @@ fn trials(
     if study.reuse() {
         reuse::verify(&batch)?;
     }
-    // Only these three offline diagnostics can see frozen decisions. The
-    // ordinary routes have no access to the WFA2 labels.
-    let offline = study.sparse().then(|| schedule::offline(&batch, &costs));
+    // Only diagnostic arms can see frozen decisions or WFA2 labels.
+    let offline = schedule::offline(study, &batch, &costs);
     let mut run = |method, count| {
         // Warm is a diagnostic with this exact batch pre-indexed. Never
         // retain an index across calls or charge it to a different arm.
@@ -420,10 +483,9 @@ fn trials(
                 warm = reuse::Indexes::build(&batch, method == Method::WarmMasked);
                 Prepared::Index(&warm)
             }
-            Method::ReplayUnmasked | Method::ReplayMasked | Method::OracleMisses => {
-                Prepared::Offline(&offline.as_ref().unwrap()[&method])
-            }
-            _ => Prepared::None,
+            _ => offline
+                .get(&method)
+                .map_or(Prepared::None, |v| Prepared::Offline(v)),
         };
         let mut calls = Vec::with_capacity(count);
         let start = Instant::now();

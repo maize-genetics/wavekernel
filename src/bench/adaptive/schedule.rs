@@ -1,19 +1,20 @@
 use super::{
-    MAX_BASES, MAX_PAIRS, Method, PROGRESSION, Scores, capacity, prescreen, reuse, sparse,
+    MAX_BASES, MAX_PAIRS, Method, PROGRESSION, Scores, Study, capacity, prescreen, reuse, sparse,
 };
 use crate::{Batch, Pair, PairResult, Score};
 use serde::Serialize;
 use std::time::Instant;
 
+mod selective;
 #[cfg(test)]
 mod tests;
 
 // Count 12-mer hits in a local +/-8 base band. Never inspect IDs or costs.
 // Short strings have too few distinct sample positions to classify.
-fn sketch(pair: &Pair<'_>) -> usize {
+fn sketch_hits(pair: &Pair<'_>) -> Option<usize> {
     let (q, c) = (pair.query(), pair.candidate());
     if q.len().min(c.len()) < 43 {
-        return 0;
+        return None;
     }
     let hits = (0..32)
         .filter(|&i| {
@@ -22,10 +23,15 @@ fn sketch(pair: &Pair<'_>) -> usize {
                 .any(|j| q[at..at + 12] == c[j..j + 12])
         })
         .count();
-    match hits {
-        0..=9 => 1,
-        10..=24 => 2,
-        _ => 3,
+    Some(hits)
+}
+
+fn sketch(pair: &Pair<'_>) -> usize {
+    match sketch_hits(pair) {
+        None => 0,
+        Some(0..=9) => 1,
+        Some(10..=24) => 2,
+        Some(_) => 3,
     }
 }
 
@@ -36,10 +42,14 @@ struct Partition {
     sizes: [usize; 4],
     screen: Option<prescreen::Stats>,
     sparse: Option<sparse::Profile>,
+    selective: Option<selective::Profile>,
     certified: Vec<(usize, u32)>,
 }
 
 fn partition(method: Method, batch: &Batch<'_>) -> Partition {
+    if let Some((percent, masked)) = selective::policy(method) {
+        return selective::partition(batch, percent, masked);
+    }
     let mut plan = Partition::default();
     if let Some(screen) = sparse::Screen::for_method(method) {
         let mut profile = sparse::Profile::default();
@@ -125,6 +135,7 @@ pub(super) enum Prepared<'a> {
 // Diagnostic controls only: remove the scan, not partitioning, copying,
 // scoring or restoration. Never use a label as an output score.
 pub(super) fn offline(
+    study: Study,
     batch: &Batch<'_>,
     costs: &[u32],
 ) -> std::collections::HashMap<Method, Vec<bool>> {
@@ -135,15 +146,23 @@ pub(super) fn offline(
         }
         cpu
     };
-    [
-        (Method::ReplayUnmasked, frozen(Method::Unmasked)),
-        (Method::ReplayMasked, frozen(Method::Masked)),
-        (
-            Method::OracleMisses,
-            costs.iter().map(|&c| c > capacity::CONTROL).collect(),
-        ),
-    ]
-    .into()
+    use Method::*;
+    study
+        .offline_methods()
+        .iter()
+        .map(|&method| {
+            let cpu = match method {
+                ReplayUnmasked => frozen(Unmasked),
+                ReplayMasked => frozen(Masked),
+                ReplaySketch => frozen(LengthSketch),
+                ReplaySelect10 => frozen(Select10),
+                ReplaySelect10Masked => frozen(Select10Masked),
+                OracleMisses => costs.iter().map(|&c| c > capacity::CONTROL).collect(),
+                _ => unreachable!("not an offline diagnostic"),
+            };
+            (method, cpu)
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -169,6 +188,8 @@ pub(super) struct Call {
     screen: Option<prescreen::Stats>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sparse: Option<sparse::Profile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selective: Option<selective::Profile>,
     #[serde(skip_serializing_if = "Option::is_none")]
     index: Option<reuse::Profile>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -393,7 +414,12 @@ pub(super) fn score_prepared(
     };
     let grouping = Instant::now();
     let (plan, index) = match method {
-        Method::ReplayUnmasked | Method::ReplayMasked | Method::OracleMisses => {
+        Method::ReplayUnmasked
+        | Method::ReplayMasked
+        | Method::OracleMisses
+        | Method::ReplaySketch
+        | Method::ReplaySelect10
+        | Method::ReplaySelect10Masked => {
             let Prepared::Offline(cpu) = prepared else {
                 return Err("missing offline decisions".into());
             };
@@ -427,15 +453,20 @@ pub(super) fn score_prepared(
         sizes,
         screen,
         sparse,
+        selective,
         certified,
     } = plan;
-    let custom = index.is_some() || sparse.is_some() || matches!(prepared, Prepared::Offline(_));
+    let custom = index.is_some()
+        || sparse.is_some()
+        || selective.is_some()
+        || matches!(prepared, Prepared::Offline(_));
     let mut call = Call {
         cpu_assigned: assigned.len() + certified.len(),
         gpu_assigned: pending.len(),
         buckets: sizes,
         screen,
         sparse,
+        selective,
         index,
         certified,
         grouping_ns: grouping.elapsed().as_nanos(),
