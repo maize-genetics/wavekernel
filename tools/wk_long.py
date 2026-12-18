@@ -87,10 +87,11 @@ def fixtures(exe, path):
     return [sha(header + line) for line in lines]
 
 
-def metadata(out, path):
+def metadata(out, path, schema="wk-long-dev-1"):
     from run_gap_range import source_patch, output
     from wk29_series import power
-    extra = ["examples/wk_long.rs", "tests/reference.rs", "tools/wk_long.py", "tools/test_wk_long.py"]
+    extra = ["examples/wk_long.rs", "examples/wk_long", "examples/cpu_path.rs", "tests/reference.rs",
+             "tools/wk_long.py", "tools/test_wk_long.py", "tools/wk_paths.py", "tools/test_wk_paths.py"]
     patch = source_patch(extra)
     (out / "source.patch").write_bytes(patch)
     shutil.copyfile(ROOT / "Cargo.lock", out / "Cargo.lock")
@@ -103,7 +104,7 @@ def metadata(out, path):
     if sys.platform == "darwin":
         host.update(chip=output("sysctl", "-n", "machdep.cpu.brand_string"),
                     memory_bytes=int(output("sysctl", "-n", "hw.memsize")), power=power())
-    return dict(schema="wk-long-dev-1", build=BUILD, command=sys.argv, host=host,
+    return dict(schema=schema, build=BUILD, command=sys.argv, host=host,
                 revision=output("git", "rev-parse", "HEAD"), rustc=output("rustc", "-V"),
                 started_ns=time.time_ns(), timeout_s=TIMEOUT, limit_bytes=LIMIT,
                 files={f: sha((out / f).read_bytes()) for f in ("source.patch", "Cargo.lock", "wk_long")},
@@ -114,7 +115,7 @@ def expired(signum, frame):
     raise TimeoutError("60 s process budget exceeded")
 
 
-def launch(out, cmd):
+def launch(out, cmd, compact_records=None):
     # wait4 reports this child, not the cumulative peak of Cargo and earlier workers.
     name = "-".join(cmd)
     raw, log = out / (name + ".jsonl"), out / (name + ".log")
@@ -138,7 +139,7 @@ def launch(out, cmd):
     rss = usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
     check(0 < rss <= LIMIT, f"{name}: peak {rss} bytes outside budget")
     return dict(peak_bytes=rss, wall_ns=wall, raw_sha256=sha(raw.read_bytes()),
-                rows=compact(raw))
+                rows=(compact_records or compact)(raw))
 
 
 def compact(raw):
@@ -161,8 +162,8 @@ def digest(s):
     return isinstance(s, str) and re.fullmatch("[0-9a-f]{64}", s)
 
 
-def verify_header(meta):
-    check(meta["schema"] == "wk-long-dev-1" and meta["build"] == BUILD
+def verify_header(meta, schema="wk-long-dev-1"):
+    check(meta["schema"] == schema and meta["build"] == BUILD
           and meta["timeout_s"] == TIMEOUT and meta["limit_bytes"] == LIMIT
           and meta["fixtures"] == FIXTURES and type(meta["c_compared"]) is bool
           and sha(encode(meta["singles"])) == SINGLES
@@ -265,28 +266,37 @@ def smoke(out, path):
         records.append(run)
         print("Checked", *cmd, flush=True)
     check_vectors(records[1:])
+    save_records(out, records)
+
+
+def save_records(out, records):
     body = b"".join(encode(r) + b"\n" for r in records)
     (out / "evidence.jsonl").write_bytes(body + encode({"sha256": sha(body)}) + b"\n")
 
 
-def replay(path, save=None):
+def load_records(path, jobs, schema, compact_records):
     local = path.is_dir()
     data = ((path / "evidence.jsonl") if local else path).read_bytes()
     *lines, seal = data.splitlines(keepends=True)
     check(json.loads(seal) == {"sha256": sha(b"".join(lines))}, "evidence checksum")
     meta, *runs = map(json.loads, lines)
-    verify_header(meta)
-    check(len(runs) == len(JOBS), "missing or extra process")
+    verify_header(meta, schema)
+    check(len(runs) == len(jobs), "missing or extra process")
     if local:
         for name, expected in meta["files"].items():
             check(sha((path / name).read_bytes()) == expected, f"changed {name}")
-    summary, controls, ref = [], {}, reference()
-    for cmd, run in zip(JOBS, runs):
-        if local:
+        for cmd, run in zip(jobs, runs):
             name = "-".join(cmd)
             raw = path / (name + ".jsonl")
             check(not (path / (name + ".log")).read_bytes() and sha(raw.read_bytes()) == run["raw_sha256"]
-                  and compact(raw) == run["rows"], f"changed log or raw records: {name}")
+                  and compact_records(raw) == run["rows"], f"changed log or raw records: {name}")
+    return data, meta, runs
+
+
+def replay(path, save=None):
+    data, meta, runs = load_records(path, JOBS, "wk-long-dev-1", compact)
+    summary, controls, ref = [], {}, reference()
+    for cmd, run in zip(JOBS, runs):
         summary.append(audit(meta, cmd, run, ref, controls))
     check_vectors(runs)
     if save:

@@ -3,7 +3,7 @@ mod common;
 mod development;
 
 use common::{cost, fixtures};
-use wavekernel::cpu::{CpuError, CpuPolicy, CpuScorer};
+use wavekernel::cpu::{Alignment, CigarOp, CpuAligner, CpuError, CpuPolicy, CpuScorer};
 use wavekernel::{Batch, InputError, Pair, PairResult, Score, Side, minimum_ids, rank::Ranker};
 
 #[test]
@@ -37,11 +37,13 @@ fn reusable_workers_agree_with_independent_dp() {
         .collect();
     let mut pairs = vec![];
     let mut expected = vec![];
+    let mut aligner = CpuAligner::new().unwrap();
     for a in &words {
         for b in &words {
             let id = u32::MAX - pairs.len() as u32;
             let pair = Pair::new(id, a, b).unwrap();
             let optimum = cost(a, b);
+            check_path(&pair, &aligner.align(&pair).unwrap(), optimum);
             let d = a.len().abs_diff(b.len()) as u32;
             assert_eq!(
                 wavekernel::bench::adaptive::certified_gap(&pair),
@@ -71,6 +73,88 @@ fn reusable_workers_agree_with_independent_dp() {
         assert!(cpu.score(&Batch::new(vec![]).unwrap()).unwrap().is_empty());
         assert_eq!(cpu.score(&batch).unwrap(), expected);
     }
+}
+
+fn check_path(pair: &Pair, path: &Alignment, expected: u32) {
+    assert_eq!((path.id, path.cost), (pair.id(), expected));
+    let (mut q, mut c, mut cost) = (0, 0, 0);
+    let mut prev = None;
+    for run in &path.runs {
+        assert_ne!(prev, Some(run.op));
+        assert!(run.len > 0);
+        prev = Some(run.op);
+        for i in 0..run.len {
+            match run.op {
+                CigarOp::Match | CigarOp::Mismatch => {
+                    let different = pair.query()[q] != pair.candidate()[c];
+                    assert_eq!(different, run.op == CigarOp::Mismatch);
+                    cost += u32::from(different);
+                    q += 1;
+                    c += 1;
+                }
+                CigarOp::Insertion | CigarOp::Deletion => {
+                    cost += 1 + u32::from(i == 0);
+                    q += usize::from(run.op == CigarOp::Insertion);
+                    c += usize::from(run.op == CigarOp::Deletion);
+                }
+            }
+        }
+    }
+    assert_eq!((q, c), (pair.query().len(), pair.candidate().len()));
+    assert_eq!((q, c, cost), (path.query_end, path.candidate_end, expected));
+}
+
+#[test]
+fn owned_paths_survive_reuse_and_biwfa_base_cases() {
+    let first = {
+        let mut aligner = CpuAligner::new().unwrap();
+        let a = b"ACGT".repeat(25_000);
+        let mut b = a.clone();
+        b[65_536] = b'T';
+        let first = aligner.align(&Pair::new(31, &a, &b).unwrap()).unwrap();
+        assert!(first.rescored);
+        for i in (0..100_000).step_by(100) {
+            b[i] = b'C';
+        }
+        let high = Pair::new(9, &a, &b).unwrap();
+        let path = aligner.align(&high).unwrap();
+        assert!(!path.rescored);
+        let score = CpuScorer::new(1)
+            .unwrap()
+            .score(&Batch::new(vec![high]).unwrap())
+            .unwrap();
+        assert_eq!(score[0].score, Score::Complete(path.cost));
+        check_path(&high, &path, path.cost);
+        for (q, c, cigar) in [
+            (a.as_slice(), a.as_slice(), "100000="),
+            (b"", b"", ""),
+            (b"TT", b"", "2I"),
+            (b"", b"TT", "2D"),
+            (b"GTTAC", b"GAC", "1=2I2="),
+            (b"GAC", b"GTTAC", "1=2D2="),
+        ] {
+            let pair = Pair::new(5, q, c).unwrap();
+            let path = aligner.align(&pair).unwrap();
+            check_path(&pair, &path, if q == c { 0 } else { 3 });
+            assert_eq!(
+                path.runs
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<String>(),
+                cigar
+            );
+        }
+        first
+    };
+    assert_eq!((first.id, first.cost), (31, 1));
+    assert_eq!(
+        first
+            .runs
+            .iter()
+            .map(ToString::to_string)
+            .collect::<String>(),
+        "65536=1X34463="
+    );
 }
 
 #[test]
@@ -111,6 +195,13 @@ fn long_offsets_and_terminal_gaps_survive_worker_reuse() {
         (b"", b"", 0),
         (&a, &gap, 290),
     ];
+    let mut aligner = CpuAligner::new().unwrap();
+    for &(x, y, value) in cases {
+        for (q, c) in [(x, y), (y, x)] {
+            let pair = Pair::new(42, q, c).unwrap();
+            check_path(&pair, &aligner.align(&pair).unwrap(), value);
+        }
+    }
     for workers in [1, 4, 10] {
         let mut cpu = CpuScorer::new(workers).unwrap();
         for swapped in [false, true, false] {

@@ -68,5 +68,9 @@ name = "cpu_policy"
 required-features = ["wfa2"]
 
 [[example]]
+name = "cpu_path"
+required-features = ["wfa2"]
+
+[[example]]
 name = "rank_minimum"
 required-features = ["wfa2"]

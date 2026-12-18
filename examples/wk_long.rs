@@ -4,6 +4,9 @@ use sha2::{Digest, Sha256};
 use std::{env, error::Error, io::Write, time::Instant};
 use wavekernel::{Batch, Pair, Score, cpu::CpuScorer};
 
+#[path = "wk_long/paths.rs"]
+mod paths;
+
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const N: usize = 100_000;
 const SEED: u64 = 20261218;
@@ -197,9 +200,12 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let (workers, n, case) = match args.as_slice() {
         [mode] if mode == "fixtures" => return Ok(tsv(&panel(50), std::io::stdout().lock())?),
+        [mode, case] if mode == "paths" => return paths::run(case.parse()?),
         [mode, case] if mode == "single" => (1, 1, case.parse::<usize>()?),
         [mode, n, workers] if mode == "batch" => (workers.parse()?, n.parse()?, 0),
-        _ => return Err("expected fixtures | single CASE | batch SIZE WORKERS".into()),
+        _ => {
+            return Err("expected fixtures | single CASE | paths CASE | batch SIZE WORKERS".into());
+        }
     };
     if case >= CASES.len()
         || !matches!(workers, 1 | 4 | 10)

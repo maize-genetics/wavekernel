@@ -1,4 +1,4 @@
-//! Exact CPU scoring (`wfa2` feature). Build once and reuse across batches.
+//! Exact CPU scores and optional checked alignments (`wfa2` feature).
 
 use crate::{Batch, BatchError, Pair, PairResult, Score};
 use biodiff_wfa2_sys as wfa;
@@ -7,6 +7,8 @@ use std::{cell::RefCell, error::Error, fmt, ptr::NonNull};
 
 pub(crate) mod diagnostic;
 mod excess;
+mod path;
+pub use path::{Alignment, CigarOp, CigarRun, CpuAligner, PathTimings};
 
 #[derive(Debug)]
 pub enum CpuError {
@@ -16,6 +18,7 @@ pub enum CpuError {
     Length { id: u32 },
     Alignment { id: u32, status: i32 },
     InvalidScore { id: u32, score: i32 },
+    InvalidPath { id: u32, reason: &'static str },
 }
 
 impl fmt::Display for CpuError {
@@ -27,6 +30,7 @@ impl fmt::Display for CpuError {
             Self::Length { id } => write!(f, "pair {id}: lengths exceed WFA2 integer range"),
             Self::Alignment { id, status } => write!(f, "pair {id}: WFA2 status {status}"),
             Self::InvalidScore { id, score } => write!(f, "pair {id}: invalid WFA2 score {score}"),
+            Self::InvalidPath { id, reason } => write!(f, "pair {id}: invalid WFA2 path: {reason}"),
         }
     }
 }
@@ -36,12 +40,33 @@ impl Error for CpuError {}
 /// An owning, thread-confined handle. No native pointer crosses a thread boundary.
 pub(crate) struct Aligner(NonNull<wfa::wavefront_aligner_t>);
 
+fn operation_range(
+    begin: i32,
+    end: i32,
+    capacity: i32,
+    query: usize,
+    candidate: usize,
+) -> Option<std::ops::Range<usize>> {
+    let begin = usize::try_from(begin).ok()?;
+    let end = usize::try_from(end).ok()?;
+    let count = end.checked_sub(begin)?;
+    let possible = query.max(candidate)..=query.checked_add(candidate)?;
+    (end <= usize::try_from(capacity).ok()? && possible.contains(&count)).then_some(begin..end)
+}
+
 impl Aligner {
     pub(crate) fn new() -> Result<Self, CpuError> {
+        Self::with_scope(wfa::alignment_scope_t_compute_score)
+    }
+
+    fn with_scope(scope: wfa::alignment_scope_t) -> Result<Self, CpuError> {
         // SAFETY: copy the library's initialized defaults; never modify the global.
         let mut attr = unsafe { wfa::wavefront_aligner_attr_default };
         attr.distance_metric = wfa::distance_metric_t_gap_affine;
-        attr.alignment_scope = wfa::alignment_scope_t_compute_score;
+        attr.alignment_scope = scope;
+        if scope == wfa::alignment_scope_t_compute_alignment {
+            attr.memory_mode = wfa::wavefront_memory_t_wavefront_memory_ultralow;
+        }
         attr.alignment_form.span = wfa::alignment_span_t_alignment_end2end;
         attr.affine_penalties = wfa::affine_penalties_t {
             match_: 0,
@@ -81,8 +106,7 @@ impl Aligner {
         }
     }
 
-    pub(crate) fn align(&mut self, pair: &Pair) -> Result<PairResult, CpuError> {
-        let (id, a, b) = (pair.id(), pair.query(), pair.candidate());
+    fn run(&mut self, id: u32, a: &[u8], b: &[u8]) -> Result<&wfa::cigar_t, CpuError> {
         // Leave room for padding, diagonal indices and the gap-open penalty
         // in WFA2's signed int arithmetic, not just the two argument lengths.
         if a.len().max(b.len()) > i32::MAX as usize / 8 {
@@ -104,9 +128,54 @@ impl Aligner {
         if status != 0 {
             return Err(CpuError::Alignment { id, status });
         }
-        // SAFETY: on completion WFA2 stores the score in its owned cigar
-        // record even in compute_score mode; no traceback is requested.
-        let score = unsafe { (*self.0.as_ref().cigar).score };
+        // SAFETY: both scopes own a cigar record until reuse or deletion.
+        // The returned borrow prevents either while the record is live.
+        unsafe { self.0.as_ref().cigar.as_ref() }.ok_or(CpuError::InvalidPath {
+            id,
+            reason: "missing CIGAR",
+        })
+    }
+
+    // WFA2 inserts into the pattern to produce the text. Use the candidate
+    // as pattern (reference) and the query as text (read) for public paths.
+    fn traceback(&mut self, pair: &Pair) -> Result<(&[u8], i32), CpuError> {
+        let (id, q, c) = (pair.id(), pair.query().len(), pair.candidate().len());
+        let cigar = self.run(id, pair.candidate(), pair.query())?;
+        let range = operation_range(
+            cigar.begin_offset,
+            cigar.end_offset,
+            cigar.max_operations,
+            q,
+            c,
+        )
+        .filter(|_| !cigar.operations.is_null())
+        .ok_or(CpuError::InvalidPath {
+            id,
+            reason: "invalid operation buffer",
+        })?;
+        // The base case may leave both positions unset; replay is authoritative.
+        if (cigar.end_h, cigar.end_v) != (-1, -1)
+            && (cigar.end_h, cigar.end_v) != (q as i32, c as i32)
+        {
+            return Err(CpuError::InvalidPath {
+                id,
+                reason: "native endpoints",
+            });
+        }
+        if range.is_empty() {
+            return Ok((&[], cigar.score));
+        }
+        // SAFETY: WFA2 owns max_operations bytes and initializes [begin,end)
+        // on completion. The checked slice is borrowed only until handle reuse.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(cigar.operations.cast::<u8>().add(range.start), range.len())
+        };
+        Ok((bytes, cigar.score))
+    }
+
+    pub(crate) fn align(&mut self, pair: &Pair) -> Result<PairResult, CpuError> {
+        let (id, a, b) = (pair.id(), pair.query(), pair.candidate());
+        let score = self.run(id, a, b)?.score;
         let cost = score.unsigned_abs();
         // Substituting the shared length and adding at most one terminal
         // gap gives a valid upper bound on the optimal global cost.
@@ -235,6 +304,24 @@ impl CpuScorer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn operation_bounds_precede_native_reads() {
+        assert_eq!(operation_range(1, 5, 5, 4, 2), Some(1..5));
+        assert_eq!(operation_range(0, 0, 0, 0, 0), Some(0..0));
+        for (begin, end, capacity) in [
+            (-1, 3, 6),
+            (0, -1, 6),
+            (3, 2, 6),
+            (0, 4, -1),
+            (1, 5, 4),
+            (0, 0, 6),
+            (0, 3, 6),
+            (0, 7, 7),
+        ] {
+            assert_eq!(operation_range(begin, end, capacity, 4, 2), None);
+        }
+    }
 
     #[test]
     fn native_step_limit_is_an_error_not_a_cost() {

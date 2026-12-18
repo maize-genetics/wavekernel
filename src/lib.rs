@@ -1,9 +1,10 @@
-//! Exact, global, score-only alignment of uppercase DNA. A match costs 0, a
+//! Exact global alignment of uppercase DNA. A match costs 0, a
 //! substitution costs 1, and a gap of length `k >= 1` costs `1 + k`, including
 //! terminal gaps. Smaller costs are better.
 //!
 //! Validate once with [`Pair::new`] and [`Batch::new`]. [`Batch::score_with`]
 //! checks a backend's response without requiring a particular implementation.
+//! With `wfa2`, `cpu::CpuAligner` also returns checked, owned paths.
 
 use std::{collections::HashSet, error::Error, fmt};
 
