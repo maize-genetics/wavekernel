@@ -1,5 +1,7 @@
 //! Ordered Metal transport and bounded, GPU-only alignment.
 
+#[cfg(all(test, feature = "wfa2"))]
+mod excess;
 mod pack;
 mod profile;
 mod score;
@@ -101,6 +103,7 @@ struct Transport<R> {
     failure: Arc<OnceLock<String>>,
     packed: Packed,
     pairs_per_group: u32,
+    scratch_per_pair: u64,
     staging: StagingBelt,
     buffers: [Option<Buffers>; 2],
 }
@@ -192,6 +195,7 @@ impl<R: Pod> Transport<R> {
             failure,
             packed: Packed::default(),
             pairs_per_group: 1,
+            scratch_per_pair: 0,
             buffers: [None, None],
         };
         gpu.check_device()?;
@@ -242,6 +246,7 @@ impl<R: Pod> Transport<R> {
                 &self.pipeline,
                 old_count.max(count),
                 old_bytes.max(bytes),
+                self.scratch_per_pair,
             ));
             self.check_device()?;
         }
@@ -385,6 +390,7 @@ impl Buffers {
         pipeline: &wgpu::ComputePipeline,
         count: u64,
         payload: u64,
+        scratch_per_pair: u64,
     ) -> Self {
         let buffer = |label, size, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -405,23 +411,34 @@ impl Buffers {
             0
         };
         let readback = buffer("readback", bytes + extra, Usage::MAP_READ | Usage::COPY_DST);
+        // Only the tiled experiment needs global scratch. Each slot owns
+        // its allocation through the bind group; it is never read back.
+        let scratch = (scratch_per_pair != 0)
+            .then(|| buffer("scratch", count * scratch_per_pair, Usage::STORAGE));
+        let mut entries = vec![
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: inputs.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: bases.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: results.as_entire_binding(),
+            },
+        ];
+        if let Some(scratch) = &scratch {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 3,
+                resource: scratch.as_entire_binding(),
+            });
+        }
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("batch"),
             layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: inputs.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: bases.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: results.as_entire_binding(),
-                },
-            ],
+            entries: &entries,
         });
         Self {
             inputs,

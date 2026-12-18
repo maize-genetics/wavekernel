@@ -2,6 +2,9 @@
 //! See docs/handoffs/excess-wavefront.md for the endpoint and band proofs.
 use super::*;
 
+#[cfg(test)]
+mod tiled;
+
 // Restrict the experiment to the measured regime, never to IDs or known scores.
 pub(crate) fn eligible(pair: &Pair<'_>) -> bool {
     in_range(pair, 6001)
@@ -46,6 +49,17 @@ fn cost(a: &[u8], b: &[u8]) -> u32 {
 // None means only that the inclusive excess limit was exhausted. In particular
 // a nonempty terminal gap costs one excess unit, even on the prefix shortcut.
 pub(super) fn bounded_cost(a: &[u8], b: &[u8], cap: usize) -> Option<u32> {
+    sweep(a, b, cap, |_, _, _, _, _| {})
+}
+
+// The tiled proof observes the actual scalar states, not a second reference
+// implementation. The empty visitor specializes away in the scoring path.
+fn sweep(
+    a: &[u8],
+    b: &[u8],
+    cap: usize,
+    mut visit: impl FnMut(usize, usize, i32, i32, i32),
+) -> Option<u32> {
     let (a, b) = if a.len() <= b.len() { (a, b) } else { (b, a) };
     let d = b.len() - a.len();
     let prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
@@ -89,6 +103,7 @@ pub(super) fn bounded_cost(a: &[u8], b: &[u8], cap: usize) -> Option<u32> {
                 }
             }
             next[x] = i;
+            visit(e, x, ins, del[x], i);
         }
         if next[goal] >= a.len() as i32 {
             return Some((d + e) as u32);

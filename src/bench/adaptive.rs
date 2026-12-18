@@ -449,7 +449,7 @@ fn synthetic_overlap(edit_bps: usize, seed: u64, insertion: bool) -> Result<Inpu
 }
 
 impl Work {
-    fn inputs(self) -> Result<Inputs, String> {
+    pub(crate) fn inputs(self) -> Result<Inputs, String> {
         match self {
             Self::Control(c) => c.cell.inputs(c.seed),
             Self::Confirmation(cell) => prescreen::confirmation_inputs(cell),
