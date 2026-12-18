@@ -62,9 +62,9 @@ def nominations(rows, founder, chrom, width):
         yield key, a, b, rows[bisect_right(ends, a-K)], rows[bisect_right(ends, b+K-1)]
 
 
-def summaries(pins, archive):
+def summaries(pins, archive, *, nominate=nominations, inventory_chroms=range(1, 7)):
     wanted = {pins[f"{f}:chr{c}"]["member"]: (f, c)
-              for f in gaps.FOUNDERS for c in range(1, 7)}
+              for f in gaps.FOUNDERS for c in inventory_chroms}
     jobs, inventory = {}, {}
     with tarfile.open(archive, "r|gz") as tar:
         for member in tar:
@@ -78,7 +78,7 @@ def summaries(pins, archive):
             inventory[name] = sum(r[4] == gaps.ALIGN for r in rows)
             if c in CHROMS:
                 jobs[f, c] = (rows[-1][1], rows[-1][3],
-                              [t for w in (100000, 92500) for t in nominations(rows, f, c, w)])
+                              [t for w in (100000, 92500) for t in nominate(rows, f, c, w)])
     require(not wanted, "missing summary members")
     return jobs, inventory
 

@@ -8,6 +8,9 @@ use std::{cmp::Reverse, sync::Mutex, time::Instant};
 pub(crate) mod metal;
 
 #[cfg(test)]
+mod compare;
+
+#[cfg(test)]
 pub(crate) use super::excess::p3;
 pub(crate) use super::excess::{eligible as excess_eligible, expanded as expanded_eligible};
 

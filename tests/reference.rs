@@ -105,6 +105,29 @@ fn check_path(pair: &Pair, path: &Alignment, expected: u32) {
 }
 
 #[test]
+fn planted_edits_bound_the_optimum_without_fixing_the_path() {
+    let mut cpu = CpuScorer::new(1).unwrap();
+    let mut aligner = CpuAligner::new().unwrap();
+    // Query, reference, cost of the planted edits. The repeat permits
+    // multiple gap placements; opposing gaps may lose to substitutions.
+    for (q, r, planted) in [
+        ("GTTTAC", "GAC", 4),
+        ("GAC", "GTTTAC", 4),
+        ("GATC", "GACC", 1),
+        ("GAAAAAC", "GAAAC", 3),
+        ("GTTACGT", "GACGTCC", 6),
+        ("GATTAC", "GATATC", 4),
+    ] {
+        let pair = Pair::new(0, q.as_bytes(), r.as_bytes()).unwrap();
+        let optimum = cost(pair.query(), pair.candidate());
+        assert!(optimum <= planted);
+        let scored = cpu.score(&Batch::new(vec![pair]).unwrap()).unwrap();
+        assert_eq!(scored[0].score, Score::Complete(optimum));
+        check_path(&pair, &aligner.align(&pair).unwrap(), optimum);
+    }
+}
+
+#[test]
 fn owned_paths_survive_reuse_and_biwfa_base_cases() {
     let first = {
         let mut aligner = CpuAligner::new().unwrap();
