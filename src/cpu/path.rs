@@ -131,17 +131,13 @@ fn encode(id: u32, raw: &[u8]) -> Result<Vec<CigarRun>, CpuError> {
         .collect()
 }
 
-fn checked(
-    pair: &Pair<'_>,
-    runs: Vec<CigarRun>,
-    score: i32,
-    verifier: &mut Aligner,
-) -> Result<Alignment, CpuError> {
+/// Replay a coalesced path. Feasibility alone does not imply optimality.
+pub(super) fn replay(pair: &Pair<'_>, runs: &[CigarRun]) -> Result<u32, CpuError> {
     let id = pair.id();
     let invalid = |reason| CpuError::InvalidPath { id, reason };
     let (query, candidate) = (pair.query(), pair.candidate());
     let (mut q, mut c, mut cost) = (0usize, 0usize, 0u32);
-    for &CigarRun { op, len } in &runs {
+    for &CigarRun { op, len } in runs {
         if len == 0 {
             return Err(invalid("zero-length run"));
         }
@@ -180,6 +176,19 @@ fn checked(
     if (q, c) != (query.len(), candidate.len()) {
         return Err(invalid("incomplete or overlong path"));
     }
+    Ok(cost)
+}
+
+fn checked(
+    pair: &Pair<'_>,
+    runs: Vec<CigarRun>,
+    score: i32,
+    verifier: &mut Aligner,
+) -> Result<Alignment, CpuError> {
+    let id = pair.id();
+    let invalid = |reason| CpuError::InvalidPath { id, reason };
+    let (q, c) = (pair.query().len(), pair.candidate().len());
+    let cost = replay(pair, &runs)?;
     // In WFA2 2.3.5 the base case can append operations without setting
     // the outer score. Only the sentinel, never a cost threshold, triggers this.
     let rescored = score == i32::MIN;

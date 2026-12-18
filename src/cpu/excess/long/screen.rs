@@ -38,6 +38,17 @@ fn route<'a, const TRACE: bool>(
     }
 }
 
+// P2 development control: same admission, screen and recovery as P6.
+pub(super) fn unmasked(pair: Pair<'_>, cpu: &mut Aligner) -> Result<PairResult, CpuError> {
+    let arm = route::<false>(
+        Unmasked,
+        pair,
+        &mut Cache::default(),
+        &mut Evidence::default(),
+    );
+    score_one::<false>(arm, pair, cpu, &mut Trace::default())
+}
+
 fn run<const TRACE: bool>(
     method: Method,
     batches: &[Batch<'_>],

@@ -6,6 +6,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{io::Read, time::Instant};
 
+mod anchors;
 mod screen;
 
 const CAP: usize = 640;

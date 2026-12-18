@@ -2,6 +2,8 @@
 use super::super::{K, diagonal, jump, sparse::selected};
 use super::*;
 
+pub(crate) mod anchors;
+
 const RATE: usize = 32;
 const SEEDS: usize = 4096;
 
