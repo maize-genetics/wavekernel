@@ -187,9 +187,7 @@ python3 -B tools/test_wk_paths.py
 python3 -B tools/test_wk_long_excess.py
 ```
 
-**Next decision.** Freeze the untrimmed capped candidate, new development-
-independent backgrounds, mixed proportions and controls before confirmation.
-Require two fresh, operator-confirmed rested rounds with ≥8/10 paired wins
-against every applicable control in each. The `smoke` command is development
-only. Neither qualifying rounds nor multi-worker scaling ran here. P4–P7
+**Follow-up.** The [rested confirmation](P3-confirmation.md) passed on
+fresh synthetic backgrounds in both rounds. The `smoke` command and
+measurements above remain development only. Multi-worker scaling is untested. P4–P7
 remain at [P1 status](P1-cpu-baseline.md#remaining-matrix-and-handoff).

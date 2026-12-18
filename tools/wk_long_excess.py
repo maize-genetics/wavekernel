@@ -52,13 +52,13 @@ VECTORS = "0d5ade1548147ebef7c736f8084d7d386cfcc6372909e2872bc83f2985db2b61"
 
 
 @lru_cache(maxsize=None)
-def fixture(index):
+def fixture(index, trial=1):
     shape, n, d, subs = CASES[index]
     if shape in ("pilot", "plain", "opposing"):
         gap = 5000 if shape == "opposing" else 0
-        return paths.inputs(1, (subs, d + gap, gap))
-    a = paths.background(1)[:n]
-    rng = paths.words(SEED + len(a)*0x9e3779b97f4a7c15)
+        return paths.inputs(trial, (subs, d + gap, gap))
+    a = paths.background(trial)[:n]
+    rng = paths.words(paths.SEED + trial + len(a)*0x9e3779b97f4a7c15)
     a += bytes(paths.DNA[next(rng) % 4] for _ in range(n-len(a)))
     b = bytearray(a)
     if shape == "split":
@@ -96,18 +96,23 @@ def payload(cmd):
         b"%d\t%s\t%s\n" % p for p in pairs(cmd))
 
 
+def patch_bytes():
+    from run_gap_range import source_patch
+    return source_patch(["tools/wk_long.py", "tools/wk_paths.py", "tools/wk_long_excess.py",
+                         "tools/test_wk_long_excess.py", "tools/wk_long_confirm.py",
+                         "tools/test_wk_long_confirm.py"])
+
+
 def prepare(out):
-    from run_gap_range import output, source_patch
-    extra = ["tools/wk_long.py", "tools/wk_paths.py", "tools/wk_long_excess.py",
-             "tools/test_wk_long_excess.py"]
-    patch = source_patch(extra)
+    from run_gap_range import output
+    patch = patch_bytes()
     (out / "source.patch").write_bytes(patch)
     shutil.copyfile(wk.ROOT / "Cargo.lock", out / "Cargo.lock")
     artifacts = map(json.loads, subprocess.check_output(BUILD).splitlines())
     exe, = [r["executable"] for r in artifacts if r.get("executable")
             and r["target"]["name"] == "wavekernel" and r["profile"]["test"]]
     shutil.copy2(exe, out / "worker")
-    check(source_patch(extra) == patch, "source changed during build")
+    check(patch_bytes() == patch, "source changed during build")
     return dict(schema=SCHEMA, build=BUILD, command=sys.argv, worker=ARGS, host=wk.host_info(),
                 revision=output("git", "rev-parse", "HEAD"), rustc=output("rustc", "-V"),
                 started_ns=time.time_ns(), timeout_s=wk.TIMEOUT, limit_bytes=wk.LIMIT,
@@ -149,11 +154,11 @@ def trace_check(arm, pair, cost, t):
     ident, q, c = pair
     n, m = max(len(q), len(c)), min(len(q), len(c))
     d = n-m
-    a, b = fixture(ident//2)
+    a, b = (q, c) if len(q) >= len(c) else (c, q)
     pre = arm in ("reduce", "trim", "trim640")
     if pre:
         a, b = trimmed(ident//2)
-    residual = [len(b), len(a)] if ident % 2 else [len(a), len(b)]
+    residual = [len(b), len(a)] if len(q) < len(c) else [len(a), len(b)]
     minimum = 6001 if arm.endswith("6001") else 2000
     ceiling = 14000 if arm.startswith("old") else 100000
     attempt = arm not in ("wfa2", "trim", "reduce") and minimum <= d <= 10000 and n <= ceiling
@@ -186,16 +191,24 @@ def trace_check(arm, pair, cost, t):
 
 
 def audit(meta, cmd, run, scores):
-    h, *rows = run["rows"]
-    trace = cmd[0] == "trace"
-    inputs = pairs(cmd)
-    check(h["mode"] == cmd[0] and h["workers"] == 1 and h["unit"] == "ns"
-          and h["rustc"] == meta["rustc"] and h["wfa2"] == "2.3.5"
-          and h["arms"] == ARMS and positive(h["setup"])
-          and h["input_sha256"] == sha(payload(cmd)), "wrong configuration or input")
+    budget(run)
+    elapsed = audit_panel(meta, run["rows"], scores, cmd[0], pairs(cmd), sha(payload(cmd)),
+                          ARMS, cmd[0] == "trace")
+    check(elapsed <= run["wall_ns"], "invalid wall time")
+
+
+def budget(run):
     check(wk.digest(run["raw_sha256"]) and positive(run["peak_bytes"])
           and run["peak_bytes"] <= wk.LIMIT and positive(run["wall_ns"])
           and run["wall_ns"] <= wk.TIMEOUT*10**9, "process budget")
+
+
+def audit_panel(meta, records, scores, mode, inputs, digest, arms, trace):
+    h, *rows = records
+    check(h["mode"] == mode and h["workers"] == 1 and h["unit"] == "ns"
+          and h["rustc"] == meta["rustc"] and h["wfa2"] == "2.3.5"
+          and h["arms"] == arms and positive(h["setup"])
+          and h["input_sha256"] == digest, "wrong configuration or input")
     check(len(h["oracle"]) == len(inputs), "missing oracle")
     for (ident, a, b), (got, cost) in zip(inputs, h["oracle"]):
         i = ident//2
@@ -204,22 +217,22 @@ def audit(meta, cmd, run, scores):
         check(max(len(a), len(b)) == n and abs(len(a)-len(b)) == d
               and got == ident and type(cost) is int and d + int(d > 0) <= cost <= upper
               and scores.setdefault(i, cost) == cost, "oracle disagreement")
-        if i < 3:
+        if i < 3 and not mode.startswith("confirm-"):
             check(cost == [5001, 5951, 10002][i], "pilot score")
         if shape == "center" and d == 5000:
             check(cost-d == subs+1, "wrong cap fixture")
-    check(len(rows) == (1 if trace else 12)*len(ARMS), "incomplete trials")
+    check(len(rows) == (1 if trace else 12)*len(arms), "incomplete trials")
     for pos, row in enumerate(rows):
-        trial, j = divmod(pos, len(ARMS))
+        trial, j = divmod(pos, len(arms))
         offset = max(0, trial-2)//2
-        order = ARMS[offset:] + ARMS[:offset]
+        order = arms[offset:] + arms[:offset]
         arm = order[~j if trial % 2 else j]
         check(row["trial"] == trial and row["arm"] == arm and row["results"] == h["oracle"]
               and positive(row["wall"]), "trial order, result or timing")
         check(len(row["traces"]) == (len(inputs) if trace else 0), "missing or unexpected trace")
         stages = sum(trace_check(arm, p, scores[p[0]//2], t) for p, t in zip(inputs, row["traces"]))
         check(stages <= row["wall"], "invalid stage time")
-    check(sum(r["wall"] for r in rows) + h["setup"] <= run["wall_ns"], "invalid wall time")
+    return sum(r["wall"] for r in rows) + h["setup"]
 
 
 def check_vectors(runs):

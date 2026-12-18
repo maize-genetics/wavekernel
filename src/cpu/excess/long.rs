@@ -148,8 +148,24 @@ fn measure() {
     assert_eq!(env!("WK_PROFILE"), "release");
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input).unwrap();
+    if input.starts_with("confirm-") {
+        // Both panels share one rested launch. Collect instrumented recovery
+        // records only after all ordinary measurements have finished.
+        let (selected, mixed) = input.split_once("\n\n").unwrap();
+        let arms = [Wfa2, Old6001, Old2000, Reduce, Trim, Cap640];
+        for panel in [selected, mixed] {
+            measure_panel(panel, arms, false);
+        }
+        measure_panel(mixed, [Cap640], true);
+    } else {
+        measure_panel(&input, ARMS, input.starts_with("trace\n"));
+    }
+}
+
+fn measure_panel<const N: usize>(input: &str, methods: [Arm; N], trace: bool) {
     let mut lines = input.lines();
     let mode = lines.next().unwrap();
+    assert!(matches!(mode, "trace" | "paired") || mode.starts_with("confirm-"));
     let pairs = lines
         .map(|line| {
             let mut cols = line.split('\t');
@@ -170,18 +186,14 @@ fn measure() {
         "P3 {}",
         json!({
             "mode": mode, "workers": 1, "unit": "ns", "setup": setup,
-            "wfa2": env!("WK_WFA2"), "rustc": env!("WK_RUSTC"), "arms": ARMS,
+            "wfa2": env!("WK_WFA2"), "rustc": env!("WK_RUSTC"), "arms": methods.as_slice(),
             "input_sha256": crate::digest(Sha256::new_with_prefix(input.as_bytes())),
             "oracle": ordered(&expected),
         })
     );
-    let rounds = match mode {
-        "trace" => 1,
-        "paired" => 12,
-        _ => panic!("unknown mode"),
-    };
+    let rounds = if trace { 1 } else { 12 };
     for trial in 0..rounds {
-        let mut arms = ARMS;
+        let mut arms = methods;
         if trial >= 2 {
             arms.rotate_left((trial - 2) / 2);
         }
@@ -196,7 +208,7 @@ fn measure() {
                     pairs
                         .iter()
                         .map(|&p| {
-                            if mode == "trace" {
+                            if trace {
                                 let mut trace = Trace::default();
                                 let result = score_one::<true>(arm, p, &mut cpu, &mut trace)?;
                                 traces.push(trace);
