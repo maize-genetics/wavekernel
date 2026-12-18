@@ -15,6 +15,8 @@ For long mixed maize windows, [WK29](handoffs/WK29.md) confirmed the
 2,000 bp on independent regions at four and ten workers. The
 [original prescreen](handoffs/maize-prescreen.md) and [worker-matched
 length bypass pilot](handoffs/length-bypass.md) cover earlier GPU experiments.
+The [excess-cost method note](handoffs/epic4-p5.md) compares prior work
+and explains why few excess layers do not guarantee a fast alignment.
 
 ## Checking correctness and reproducing results
 

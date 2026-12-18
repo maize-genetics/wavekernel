@@ -302,6 +302,36 @@ fn dirty_guards_shortcuts_exhaustion_and_reuse() {
     }
 }
 
+// P5: equal lengths and scores across cases do not imply equal extension work.
+#[test]
+fn one_excess_layer_can_repeat_a_full_match_on_every_insertion_diagonal() {
+    let (m, d) = (2000, 2000);
+    let short = vec![b'A'; m];
+    let mut long = vec![b'A'; m + d];
+    let mut oracle = Aligner::new().unwrap();
+    for pos in [0, m + d - 1] {
+        long[pos] = b'C';
+        let pair = Pair::new(0, &short, &long).unwrap();
+        let expected = oracle.align(&pair).unwrap();
+        assert_eq!(expected.score, Score::Complete((d + 1) as u32));
+        assert_eq!(cost(&short, &long), (d + 1) as u32);
+        let result = profile(&pair, |counts| {
+            if pos == 0 {
+                // At k=1..=d the insertion starts at i=0 and matches all m bases.
+                assert_eq!(counts.prefix, 0);
+                assert_eq!(counts.cells, d + 1 + m.div_ceil(2));
+                assert!(counts.matched >= m * d);
+            } else {
+                assert_eq!(counts.prefix, m);
+                assert_eq!((counts.cells, counts.matched), (0, 0));
+            }
+        })
+        .unwrap();
+        assert_eq!(result, expected);
+        long[pos] = b'A';
+    }
+}
+
 #[test]
 fn ordered_batches_across_pools() {
     let mut long = b"TTTT".repeat(501);

@@ -13,6 +13,7 @@
 
 ## Scoring and verification
 
+- [Epic 4 P5 · Excess-cost alignment, prior work and limits](epic4-p5.md)
 - [Epic 4 P4 · Explicit Rust CPU policies and minimum-only ranking](epic4-p4.md)
 - [WK03 · WFA2 and frozen inputs](WK03.md)
 - [WK04 · Ordered Metal batches](WK04.md)
