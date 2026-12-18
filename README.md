@@ -84,6 +84,13 @@ for synthetic and development groups, or `python3 -B tools/test_wk_rank.py`
 to replay the shared CPU/Metal pilot without hardware. This minimum-only
 experiment does not change all-score behavior.
 
+For the [independent-query CPU pilot](docs/handoffs/rank-groups.md), run
+`cargo run --locked --release --features wfa2 --example wk_rank -- --groups`.
+It compares inline, four- and ten-worker ranking on WK24 development only.
+On Apple silicon, the [batched Metal pilot](docs/handoffs/rank-metal.md)
+uses `--all-features` and `--metal-groups` to compare submission sizes
+and rerun the fixed-bound CPU controls.
+
 ## Benchmarks
 
 These experiments run separately from the original frozen benchmark plans.

@@ -22,6 +22,15 @@ pub struct Minimum {
     pub work: Work,
 }
 
+/// Exact minima in query order, plus bounded diagnostic results for the
+/// flattened attempts only. Raw IDs are temporary positions, not caller IDs.
+#[cfg(any(feature = "gpu", test))]
+#[derive(Debug)]
+pub struct GroupRanking {
+    pub minima: Vec<Minimum>,
+    pub raw_gpu: Vec<PairResult>,
+}
+
 impl Minimum {
     fn include(&mut self, id: u32, cost: u32) {
         if cost < self.cost {
@@ -32,12 +41,6 @@ impl Minimum {
             self.ids.push(id);
         }
     }
-}
-
-// A nonzero imbalance forces at least one gap open and d gap bases.
-fn loses(pair: &Pair, best: u32) -> bool {
-    let d = pair.query().len().abs_diff(pair.candidate().len());
-    d > 0 && d + 1 > best as usize
 }
 
 fn exact(cpu: &mut Aligner, pair: &Pair) -> Result<u32> {
@@ -67,11 +70,20 @@ impl Ranker {
         })
     }
 
+    /// Score every candidate inline, without length exclusions or a step limit.
+    pub fn exhaustive(&mut self, group: &Batch) -> Result<Minimum> {
+        let mut best = self.seed(group)?;
+        for pair in &group.pairs[1..] {
+            best.include(pair.id(), exact(&mut self.0, pair)?);
+        }
+        Ok(best)
+    }
+
     /// Tighten the inclusive WFA2 limit after every improvement.
     pub fn running(&mut self, group: &Batch) -> Result<Minimum> {
         let mut best = self.seed(group)?;
         for pair in &group.pairs[1..] {
-            if loses(pair, best.cost) {
+            if pair.length_exceeds(best.cost) {
                 best.work.length_skips += 1;
                 continue;
             }
@@ -96,6 +108,81 @@ impl Ranker {
         self.batch(group, gpu.score_limit(), |_, batch| Ok(gpu.score(batch)?))
     }
 
+    /// Seed independent queries inline, then share a single bounded Metal
+    /// batch. IDs need only be unique within each nonempty query group.
+    #[cfg(feature = "gpu")]
+    pub fn metal_groups(
+        &mut self,
+        groups: &[Batch],
+        gpu: &mut crate::gpu::GpuScorer,
+    ) -> Result<GroupRanking> {
+        self.grouped(groups, gpu.score_limit(), |batch| Ok(gpu.score(batch)?))
+    }
+
+    #[cfg(any(feature = "gpu", test))]
+    fn grouped(
+        &mut self,
+        groups: &[Batch],
+        limit: u32,
+        score: impl FnOnce(&Batch) -> Result<Vec<PairResult>>,
+    ) -> Result<GroupRanking> {
+        let mut minima = Vec::with_capacity(groups.len());
+        let mut pending = Vec::new();
+        let mut origins = Vec::new();
+        for (g, group) in groups.iter().enumerate() {
+            let mut best = self.seed(group)?;
+            for (i, pair) in group.pairs.iter().enumerate().skip(1) {
+                if pair.length_exceeds(best.cost) {
+                    best.work.length_skips += 1;
+                    continue;
+                }
+                // Reuse the validated, borrowed sequences. Temporary IDs
+                // are dense across groups; preserve the original pair for
+                // both tie assembly and any exact recovery.
+                let id = u32::try_from(pending.len())?;
+                pending.push(Pair { id, ..*pair });
+                origins.push((g, i));
+                best.work.attempts += 1;
+            }
+            minima.push(best);
+        }
+        let pending = Batch::new(pending)?;
+        let raw_gpu = if origins.is_empty() {
+            Vec::new()
+        } else {
+            score(&pending)?
+        };
+        if raw_gpu.len() != origins.len() {
+            return Err("wrong grouped result count".into());
+        }
+        for (id, (&(g, i), result)) in origins.iter().zip(&raw_gpu).enumerate() {
+            if result.id as usize != id {
+                return Err("wrong grouped result ID".into());
+            }
+            let best = &mut minima[g];
+            match result.score {
+                Score::Complete(c) if c <= limit => best.include(groups[g].pairs[i].id(), c),
+                Score::Complete(_) => return Err("completion above inclusive bound".into()),
+                Score::OverLimit => best.work.misses += 1,
+            }
+        }
+        // Decide independently, after seeing every completion. If best > S
+        // all this group's attempts missed, and even S+1 can still tie.
+        let mut offset = 0;
+        for (group, best) in groups.iter().zip(&mut minima) {
+            let end = offset + best.work.attempts;
+            if best.cost > limit {
+                for &(_, i) in &origins[offset..end] {
+                    let pair = &group.pairs[i];
+                    best.include(pair.id(), exact(&mut self.0, pair)?);
+                    best.work.recovered += 1;
+                }
+            }
+            offset = end;
+        }
+        Ok(GroupRanking { minima, raw_gpu })
+    }
+
     fn batch(
         &mut self,
         group: &Batch,
@@ -107,7 +194,7 @@ impl Ranker {
             group.pairs[1..]
                 .iter()
                 .copied()
-                .filter(|p| !loses(p, best.cost))
+                .filter(|p| !p.length_exceeds(best.cost))
                 .collect(),
         )?;
         best.work.attempts = pending.pairs.len();

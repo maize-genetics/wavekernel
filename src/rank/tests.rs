@@ -133,3 +133,96 @@ fn invalid_groups_and_device_errors_abort() {
         .unwrap_err();
     assert_eq!(err.to_string(), "device lost");
 }
+
+#[test]
+fn grouped_ranking_restores_local_ids_and_recovers_only_ambiguous_groups() {
+    let query = [b'A'; 128];
+    let candidates = [70, 65, 64, 63, 66].map(|n| {
+        let mut c = query;
+        c[..n].fill(b'T');
+        c
+    });
+    let group = |indices: &[usize]| {
+        Batch::new(
+            indices
+                .iter()
+                .enumerate()
+                .map(|(i, &j)| Pair::new(u32::MAX - i as u32, &query, &candidates[j]).unwrap())
+                .collect(),
+        )
+        .unwrap()
+    };
+    let groups = [
+        group(&[0, 1, 4, 1]),    // all miss, late tie at 65
+        group(&[0, 1, 2, 3, 3]), // completion dismisses earlier miss
+        group(&[2, 1, 4]),       // seed alone rules out all misses
+        group(&[1]),
+        group(&[2, 2, 2]),
+        Batch::new(vec![
+            Pair::new(9, b"AAAA", b"TTAA").unwrap(),
+            Pair::new(1, b"AAAA", b"AAA").unwrap(),
+            Pair::new(2, b"AAAA", b"AA").unwrap(),
+        ])
+        .unwrap(),
+    ];
+    let mut ranker = Ranker::new().unwrap();
+    let mut cpu = Aligner::new().unwrap();
+    let result = ranker
+        .grouped(&groups, 64, |b| {
+            assert_eq!(b.pairs.len(), 12);
+            Ok(b.score_with(|pairs| pairs.iter().map(|p| cpu.bounded(p, 64)).collect())?)
+        })
+        .unwrap();
+    assert_eq!(result.raw_gpu.len(), 12);
+    assert_eq!(result.minima[0].work.recovered, 3);
+    assert_eq!(result.minima[0].ids, [u32::MAX - 1, u32::MAX - 3]);
+    assert!(result.minima[1..].iter().all(|m| m.work.recovered == 0));
+    assert_eq!(result.minima[5].ids, [9, 1]);
+    for (g, best) in groups.iter().zip(result.minima) {
+        assert_eq!(best, ranker.fixed(g, 64).unwrap());
+        assert_eq!(best.ids, ranker.exhaustive(g).unwrap().ids);
+    }
+}
+
+#[test]
+fn grouped_empty_submissions_and_failures() {
+    let mut ranker = Ranker::new().unwrap();
+    let a = Pair::new(9, b"", b"").unwrap();
+    let b = Pair::new(3, b"", b"T").unwrap();
+    let mixed = Batch::new(vec![a, Pair::new(3, b"A", b"T").unwrap()]).unwrap();
+    assert!(
+        ranker
+            .grouped(&[], 64, |_| unreachable!())
+            .unwrap()
+            .minima
+            .is_empty()
+    );
+    let skipped = Batch::new(vec![a, b]).unwrap();
+    let answer = ranker.grouped(&[skipped], 64, |_| unreachable!()).unwrap();
+    assert_eq!(answer.minima[0].work.length_skips, 1);
+    let valid = || Batch::new(vec![b, a]).unwrap();
+    for bad in [mixed, Batch::new(vec![]).unwrap()] {
+        assert!(
+            ranker
+                .grouped(&[valid(), bad], 64, |_| unreachable!())
+                .is_err()
+        );
+    }
+    let err = ranker
+        .grouped(&[valid()], 64, |_| Err("device lost".into()))
+        .unwrap_err();
+    assert_eq!(err.to_string(), "device lost");
+    for raw in [
+        vec![],
+        vec![PairResult {
+            id: 9,
+            score: Score::OverLimit,
+        }],
+        vec![PairResult {
+            id: 0,
+            score: Score::Complete(65),
+        }],
+    ] {
+        assert!(ranker.grouped(&[valid()], 64, |_| Ok(raw)).is_err());
+    }
+}

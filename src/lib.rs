@@ -125,6 +125,12 @@ impl<'a> Pair<'a> {
     pub fn candidate(&self) -> &'a [u8] {
         self.candidate
     }
+
+    /// Whether the global affine length lower bound strictly exceeds `limit`.
+    /// Equality remains eligible for an exact tie.
+    pub fn length_exceeds(&self, limit: u32) -> bool {
+        GLOBAL.exceeds_limit(self, limit)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,4 +1,6 @@
 //! WK25/26 diagnostic launch. No caller-selected input files.
+#[path = "wk_rank/groups.rs"]
+mod groups;
 #[path = "wk_rank/refine.rs"]
 mod refine;
 
@@ -279,7 +281,20 @@ fn main() -> Result<()> {
     let evaluation = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
         [] => false,
         [flag] if flag == "--evaluation" => true,
-        _ => return Err("usage: wk_rank [--evaluation]".into()),
+        [flag] if flag == "--groups" => return groups::run(),
+        #[cfg(feature = "gpu")]
+        [flag] if flag == "--metal-dispatch" => return groups::metal::run(false),
+        #[cfg(feature = "gpu")]
+        [flag] if flag == "--metal-groups" => return groups::metal::run(true),
+        #[cfg(feature = "gpu")]
+        _ => {
+            return Err(
+                "usage: wk_rank [--evaluation | --groups | --metal-dispatch | --metal-groups]"
+                    .into(),
+            );
+        }
+        #[cfg(not(feature = "gpu"))]
+        _ => return Err("usage: wk_rank [--evaluation | --groups]".into()),
     };
     let start = Instant::now();
     let mut engines = Engines {

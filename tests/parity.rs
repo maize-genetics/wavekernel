@@ -59,6 +59,48 @@ fn fixed_minimum_matches_exhaustive_wfa2_and_cpu_misses() {
 }
 
 #[test]
+fn flattened_metal_minima_match_independent_fixed_groups() {
+    let mut ranker = wavekernel::rank::Ranker::new().unwrap();
+    let mut gpu = GpuScorer::with_extension_limit(Extension::TwoBit, 64).unwrap();
+    let q = [b'A'; 128];
+    let strings = [70, 69, 65, 66, 64, 63].map(|n| {
+        let mut c = q;
+        c[..n].fill(b'T');
+        c
+    });
+    let mut groups: Vec<_> = [
+        &[0, 1, 2, 3, 2][..],
+        &[0, 2, 4, 5, 5],
+        &[4, 2],
+        &[2],
+        &[4, 4, 4],
+    ]
+    .into_iter()
+    .map(|indices| {
+        Batch::new(
+            indices
+                .iter()
+                .enumerate()
+                .map(|(i, &j)| Pair::new(99 - i as u32, &q, &strings[j]).unwrap())
+                .collect(),
+        )
+        .unwrap()
+    })
+    .collect();
+    for _ in 0..2 {
+        let result = ranker.metal_groups(&groups, &mut gpu).unwrap();
+        assert_eq!(result.minima.len(), groups.len());
+        assert_eq!(result.raw_gpu.len(), 11);
+        for (group, best) in groups.iter().zip(result.minima) {
+            assert_eq!(best, ranker.fixed(group, 64).unwrap());
+            let full = ranker.exhaustive(group).unwrap();
+            assert_eq!((best.cost, best.ids), (full.cost, full.ids));
+        }
+        groups.reverse();
+    }
+}
+
+#[test]
 fn routed_scores_preserve_every_raw_completion_and_order() {
     let a = [b'A'; 5001];
     let mut pairs = vec![Pair::new(77, &a[..300], &[b'T'; 300]).unwrap()];

@@ -3,7 +3,8 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, error::Error, fs};
 
-const DEVELOPMENT: &str = "b11a37d99cdf2da1d59a7f88bae61d04c3b4bb14a19ca085b88782380fd6e1b6";
+/// SHA-256 of the manifest verified by [`groups`].
+pub const DEVELOPMENT: &str = "b11a37d99cdf2da1d59a7f88bae61d04c3b4bb14a19ca085b88782380fd6e1b6";
 const EVALUATION: &str = "1d84ed634e7ffc465a1c1638b5ebb9e4f8acf6b62bfa842029c67bae4d834eec";
 
 #[derive(Deserialize)]
