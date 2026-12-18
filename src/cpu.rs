@@ -5,9 +5,7 @@ use biodiff_wfa2_sys as wfa;
 use rayon::prelude::*;
 use std::{cell::RefCell, error::Error, fmt, ptr::NonNull};
 
-#[cfg(any(test, feature = "gpu"))]
 pub(crate) mod diagnostic;
-#[cfg(any(test, feature = "gpu"))]
 mod excess;
 
 #[derive(Debug)]

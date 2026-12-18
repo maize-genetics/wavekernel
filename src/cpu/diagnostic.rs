@@ -1,9 +1,10 @@
 //! Benchmark-only instrumentation. The ordinary pool never reads a clock per pair.
 use super::*;
 use serde::Serialize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{cmp::Reverse, sync::Mutex, time::Instant};
 
-pub(crate) use super::excess::eligible as excess_eligible;
+pub(crate) use super::excess::{eligible as excess_eligible, expanded as expanded_eligible};
 
 #[derive(Serialize)]
 pub(crate) struct Task {
@@ -107,13 +108,81 @@ pub(crate) fn excess_initial(
     trace: Option<&Trace>,
     start: Instant,
 ) -> Result<Vec<PairResult>, BatchError<CpuError>> {
+    parallel(cpu, batch, trace, start, excess::score)
+}
+
+pub(crate) fn expanded_initial(
+    cpu: &mut CpuScorer,
+    batch: &Batch<'_>,
+    trace: Option<&Trace>,
+    start: Instant,
+) -> Result<Vec<PairResult>, BatchError<CpuError>> {
+    parallel(cpu, batch, trace, start, excess::score_expanded)
+}
+
+/// P2B only. Protect the new interval; the P2A jobs always run uncapped.
+#[derive(Clone, Copy, Serialize)]
+pub(crate) struct GapRange {
+    pub minimum: usize,
+    pub cap_below_4000: Option<usize>,
+}
+
+#[derive(Default, Serialize)]
+pub(crate) struct Attempts {
+    excess: AtomicUsize,
+    restarts: AtomicUsize,
+}
+
+impl GapRange {
+    pub fn score(
+        self,
+        cpu: &mut CpuScorer,
+        batch: &Batch<'_>,
+        trace: Option<&Trace>,
+        start: Instant,
+        counts: &Attempts,
+    ) -> Result<Vec<PairResult>, BatchError<CpuError>> {
+        parallel(cpu, batch, trace, start, |p| {
+            if !excess::in_range(p, self.minimum) {
+                return score_on_worker(p);
+            }
+            counts.excess.fetch_add(1, Ordering::Relaxed);
+            let (a, b) = (p.query(), p.candidate());
+            let cap = self
+                .cap_below_4000
+                .filter(|_| a.len().abs_diff(b.len()) < 4000);
+            match excess::bounded_cost(a, b, cap.unwrap_or(usize::MAX)) {
+                Some(cost) => Ok(PairResult {
+                    id: p.id(),
+                    score: Score::Complete(cost),
+                }),
+                None => {
+                    assert!(
+                        cap.is_some(),
+                        "uncapped wavefront exhausted its proven bound"
+                    );
+                    counts.restarts.fetch_add(1, Ordering::Relaxed);
+                    score_on_worker(p)
+                }
+            }
+        })
+    }
+}
+
+fn parallel(
+    cpu: &mut CpuScorer,
+    batch: &Batch<'_>,
+    trace: Option<&Trace>,
+    start: Instant,
+    align: impl Fn(&Pair<'_>) -> Result<PairResult, CpuError> + Sync + Send,
+) -> Result<Vec<PairResult>, BatchError<CpuError>> {
     if let Some(t) = trace {
-        return t.score(cpu, batch, start, excess::score);
+        return t.score(cpu, batch, start, align);
     }
     let Execution::Parallel(pool) = &cpu.0 else {
         return Err(BatchError::Backend(CpuError::Workers(1)));
     };
-    batch.score_with(|pairs| pool.install(|| pairs.par_iter().map(excess::score).collect()))
+    batch.score_with(|pairs| pool.install(|| pairs.par_iter().map(align).collect()))
 }
 
 fn reordered(
@@ -148,6 +217,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn excess_caps_are_inclusive_and_restart_only_the_intact_new_jobs() {
+        let mut cpu = CpuScorer::new(4).unwrap();
+        for cap in [64, 128, 256] {
+            let range = GapRange {
+                minimum: 1000,
+                cap_below_4000: Some(cap),
+            };
+            for e in [cap - 1, cap, cap + 1] {
+                // Completely divergent strings require m substitutions and one gap.
+                let a = vec![b'A'; e - 1];
+                let b = vec![b'C'; a.len() + 1000];
+                let c = vec![b'C'; a.len() + 4000];
+                let batch = Batch::new(vec![
+                    Pair::new(42, &a, &b).unwrap(),
+                    Pair::new(7, &b, &a).unwrap(),
+                    Pair::new(0, &a, &c).unwrap(),
+                    Pair::new(3, &a, &b[1..]).unwrap(),
+                ])
+                .unwrap();
+                let truth = cpu.score(&batch).unwrap();
+                assert_eq!(truth[0].score, Score::Complete((1000 + e) as u32));
+                let counts = Attempts::default();
+                assert_eq!(
+                    range
+                        .score(&mut cpu, &batch, None, Instant::now(), &counts)
+                        .unwrap(),
+                    truth
+                );
+                assert_eq!(counts.excess.into_inner(), 3);
+                assert_eq!(counts.restarts.into_inner(), if e > cap { 2 } else { 0 });
+            }
+        }
+    }
+
+    #[test]
     fn excess_and_wfa2_share_a_pool_in_input_order() {
         let mut cpu = CpuScorer::new(4).unwrap();
         assert_eq!(workers(&cpu), 4);
@@ -155,18 +259,20 @@ mod tests {
         let b = Batch::new(vec![
             Pair::new(70, b"ACGT", &long).unwrap(),
             Pair::new(1, b"", b"").unwrap(),
+            Pair::new(44, b"ACGT", &long[..4004]).unwrap(),
             Pair::new(9, &long, b"ACGT").unwrap(),
         ])
         .unwrap();
         assert_eq!(b.pairs.iter().filter(|p| excess_eligible(p)).count(), 2);
-        let trace = Trace::new(4);
-        for t in [None, Some(&trace)] {
-            assert_eq!(
-                excess_initial(&mut cpu, &b, t, Instant::now()).unwrap(),
-                cpu.score(&b).unwrap()
-            );
+        assert_eq!(b.pairs.iter().filter(|p| expanded_eligible(p)).count(), 3);
+        let truth = cpu.score(&b).unwrap();
+        for score in [excess_initial, expanded_initial] {
+            let trace = Trace::new(4);
+            for t in [None, Some(&trace)] {
+                assert_eq!(score(&mut cpu, &b, t, Instant::now()).unwrap(), truth);
+            }
+            assert_eq!(trace.tasks().count(), 4);
         }
-        assert_eq!(trace.tasks().count(), 3);
     }
 
     #[test]

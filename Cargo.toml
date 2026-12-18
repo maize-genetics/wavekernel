@@ -54,3 +54,7 @@ required-features = ["gpu", "wfa2"]
 [[example]]
 name = "wk_rank"
 required-features = ["wfa2"]
+
+[[example]]
+name = "wk_gap_range"
+required-features = ["wfa2"]

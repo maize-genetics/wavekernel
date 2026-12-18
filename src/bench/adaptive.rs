@@ -4,6 +4,8 @@ mod schedule;
 
 pub use prescreen::certified_gap;
 use prescreen::{reuse, sparse};
+#[cfg(feature = "wfa2")]
+pub use schedule::gap_range::{measure_gap_crossover, measure_gap_range};
 #[cfg(all(feature = "gpu", feature = "wfa2"))]
 pub use schedule::work_order::{measure as measure_work_order, measure_excess};
 

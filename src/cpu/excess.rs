@@ -4,12 +4,28 @@ use super::*;
 
 // Restrict the experiment to the measured regime, never to IDs or known scores.
 pub(crate) fn eligible(pair: &Pair<'_>) -> bool {
+    in_range(pair, 6001)
+}
+
+pub(crate) fn expanded(pair: &Pair<'_>) -> bool {
+    in_range(pair, 4000)
+}
+
+pub(super) fn in_range(pair: &Pair<'_>, minimum: usize) -> bool {
     let (a, b) = (pair.query().len(), pair.candidate().len());
-    (6001..=10_000).contains(&a.abs_diff(b)) && a.max(b) <= 14_000
+    (minimum..=10_000).contains(&a.abs_diff(b)) && a.max(b) <= 14_000
 }
 
 pub(super) fn score(pair: &Pair<'_>) -> Result<PairResult, CpuError> {
-    if !eligible(pair) {
+    routed(pair, eligible(pair))
+}
+
+pub(super) fn score_expanded(pair: &Pair<'_>) -> Result<PairResult, CpuError> {
+    routed(pair, expanded(pair))
+}
+
+fn routed(pair: &Pair<'_>, use_excess: bool) -> Result<PairResult, CpuError> {
+    if !use_excess {
         return score_on_worker(pair);
     }
     Ok(PairResult {
@@ -24,17 +40,25 @@ fn advance(i: i32) -> i32 {
 }
 
 fn cost(a: &[u8], b: &[u8]) -> u32 {
+    bounded_cost(a, b, usize::MAX).expect("a full substitution plus terminal gap fits the bound")
+}
+
+// None means only that the inclusive excess limit was exhausted. In particular
+// a nonempty terminal gap costs one excess unit, even on the prefix shortcut.
+pub(super) fn bounded_cost(a: &[u8], b: &[u8], cap: usize) -> Option<u32> {
     let (a, b) = if a.len() <= b.len() { (a, b) } else { (b, a) };
     let d = b.len() - a.len();
     let prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     if prefix == a.len() {
-        return (d + usize::from(d != 0)) as u32;
+        let e = usize::from(d != 0);
+        return (e <= cap).then_some((d + e) as u32);
     }
 
     // Substituting the shared length and paying one terminal gap bounds
     // excess by B. Each deletion costs at least two excess units, even
-    // inside an open gap. Hence -B/2 <= k <= d+B/2 on any optimal path.
-    let bound = a.len() + usize::from(d != 0);
+    // inside an open gap. The tighter band for min(B, cap) retains every
+    // endpoint path within that budget, including an exact-cap finish.
+    let bound = (a.len() + usize::from(d != 0)).min(cap);
     let pad = bound / 2;
     let origin = pad + 1;
     let goal = origin + d;
@@ -67,11 +91,11 @@ fn cost(a: &[u8], b: &[u8]) -> u32 {
             next[x] = i;
         }
         if next[goal] >= a.len() as i32 {
-            return (d + e) as u32;
+            return Some((d + e) as u32);
         }
         matches.rotate_right(1);
     }
-    unreachable!("a full substitution plus terminal gap path fits the bound")
+    None
 }
 
 #[cfg(test)]
@@ -90,7 +114,12 @@ mod tests {
             .collect();
         for a in &words {
             for b in &words {
-                assert_eq!(cost(a, b), reference::cost(a, b), "{a:?} vs {b:?}");
+                let expected = reference::cost(a, b);
+                assert_eq!(cost(a, b), expected, "{a:?} vs {b:?}");
+                let e = expected as usize - a.len().abs_diff(b.len());
+                for cap in 0..=e + 1 {
+                    assert_eq!(bounded_cost(a, b, cap), (e <= cap).then_some(expected));
+                }
             }
         }
         for [_, a, b, expected, _] in
@@ -130,7 +159,9 @@ mod tests {
     #[test]
     fn routing_and_wfa2_agree_in_both_directions() {
         let mut aligner = Aligner::new().unwrap();
-        for d in [6000, 6001, 10_000, 10_001] {
+        for d in [
+            999, 1000, 1999, 2000, 3999, 4000, 6000, 6001, 10_000, 10_001,
+        ] {
             let a = b"ACGTACGTTGCA";
             let mut b = b"ACGTA".to_vec();
             b.extend(std::iter::repeat_n(b'T', d));
@@ -138,11 +169,30 @@ mod tests {
             for (q, c) in [(a.as_slice(), b.as_slice()), (b.as_slice(), a.as_slice())] {
                 let p = Pair::new(u32::MAX, q, c).unwrap();
                 assert_eq!(eligible(&p), matches!(d, 6001 | 10_000));
-                assert_eq!(score(&p).unwrap(), aligner.align(&p).unwrap());
+                assert_eq!(expanded(&p), (4000..=10_000).contains(&d));
+                for minimum in [1000, 2000] {
+                    assert_eq!(in_range(&p, minimum), (minimum..=10_000).contains(&d));
+                }
+                let expected = aligner.align(&p).unwrap();
+                assert_eq!(score(&p).unwrap(), expected);
+                assert_eq!(score_expanded(&p).unwrap(), expected);
+                assert_eq!(Score::Complete(cost(q, c)), expected.score);
             }
         }
-        let a = vec![b'A'; 4001];
-        let b = vec![b'A'; 14_001];
-        assert!(!eligible(&Pair::new(0, &a, &b).unwrap()));
+        let bases = vec![b'A'; 14_001];
+        for (m, n) in [
+            (0, 4000),
+            (10_000, 14_000),
+            (10_001, 14_001),
+            (4001, 14_001),
+        ] {
+            for (a, b) in [(m, n), (n, m)] {
+                let p = Pair::new(0, &bases[..a], &bases[..b]).unwrap();
+                assert!(!eligible(&p));
+                assert_eq!(expanded(&p), n <= 14_000);
+                assert_eq!(in_range(&p, 1000), n <= 14_000);
+                assert_eq!(score_expanded(&p).unwrap(), aligner.align(&p).unwrap());
+            }
+        }
     }
 }

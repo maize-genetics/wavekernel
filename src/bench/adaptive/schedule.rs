@@ -5,6 +5,8 @@ use crate::{Batch, Pair, PairResult, Score};
 use serde::Serialize;
 use std::time::Instant;
 
+#[cfg(feature = "wfa2")]
+pub(crate) mod gap_range;
 mod selective;
 #[cfg(test)]
 mod tests;

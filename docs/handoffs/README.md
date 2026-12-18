@@ -33,6 +33,8 @@
 
 ## Scheduling and repeatability
 
+- [M5 P2A · CPU excess-cost range development comparison](gap-range.md)
+- [M5 P2B · CPU crossover and capped restarts](gap-crossover.md)
 - [WK20 · Packing and score limits](WK20.md)
 - [WK21 · Repeated Metal sessions](WK21.md)
 - [WK22 · Bounded restart and recovery](WK22.md)
