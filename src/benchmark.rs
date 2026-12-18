@@ -28,6 +28,7 @@ enum Mode {
     SweetSpot { round: usize, full: bool },
     Structural { round: usize, large: bool },
     Preprocess { primary: bool, round: usize },
+    WorkOrder { diagnostic: bool },
     Adaptive(Study),
 }
 
@@ -111,6 +112,11 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             "--length-matched" if mode.is_none() => {
                 mode = Some(Mode::Adaptive(Study::LengthMatched))
             }
+            flag @ ("--work-order" | "--work-order-trace") if mode.is_none() => {
+                mode = Some(Mode::WorkOrder {
+                    diagnostic: flag == "--work-order-trace",
+                });
+            }
             "--evaluation" if !evaluation => evaluation = true,
             "--workers" if workers.is_none() => {
                 workers = Some(args.next()?.to_str()?.parse().ok()?)
@@ -137,6 +143,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             Mode::Adaptive(Study::SelectiveScreenEvaluation)
         }
         (_, true, _) => return None,
+        (Mode::WorkOrder { .. }, _, false) => return None,
         (mode, false, _) => mode,
     };
     if matches!(
@@ -149,6 +156,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             | Mode::SweetSpot { .. }
             | Mode::Structural { .. }
             | Mode::Preprocess { .. }
+            | Mode::WorkOrder { .. }
             | Mode::Adaptive(_)
     ) && workers.is_some()
     {
@@ -162,6 +170,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
                 | Mode::MetalVariance
                 | Mode::Structural { .. }
                 | Mode::Preprocess { .. }
+                | Mode::WorkOrder { .. }
                 | Mode::Adaptive(_)
         ) {
             selection::WORKERS
@@ -277,6 +286,21 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         header["engine_workers"]["preprocess"] = json!(config.workers);
         header["warmups"] = json!(2);
         header["encoding"] = json!(extension::Extension::TwoBit);
+    } else if let Mode::WorkOrder { diagnostic } = config.mode {
+        header["schema"] = json!("wavekernel-work-order-v1");
+        header["mode"] = json!("work_order");
+        header["diagnostic"] = json!(diagnostic);
+        header["source"] = json!("maize_gaps_development_mixed");
+        header["seed"] = Value::Null;
+        header["workers"] = json!([crossover::RECOVERY, config.workers]);
+        header["engine_workers"] = json!({"single":1,"pool":[4,10],"length_bypass":[4,10]});
+        header["limits"] = json!([capacity::CONTROL]);
+        header["max_pairs"] = json!(adaptive::MAX_PAIRS);
+        header["max_bases"] = json!(adaptive::MAX_BASES);
+        header["timing"] = json!("paired_host_end_to_end");
+        header["warmups"] = json!(2);
+        header["revision"] = json!(command("git", &["rev-parse", "HEAD"]));
+        header["modified"] = json!(command("git", &["status", "--porcelain", "--", "src"]));
     } else if let Mode::Adaptive(study) = config.mode {
         header["schema"] = json!("wavekernel-adaptive-v1");
         header["mode"] = json!(study);
@@ -412,6 +436,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
                     | Mode::SweetSpot { .. }
                     | Mode::Structural { .. }
                     | Mode::Preprocess { .. }
+                    | Mode::WorkOrder { .. }
                     | Mode::Adaptive(_)
             ) {
                 println!("{}", json!({"type":"unavailable","reason":reason}));
@@ -822,9 +847,9 @@ mod hardware {
         let start = Instant::now();
         let pool = CpuScorer::new(config.workers).map_err(|e| e.to_string())?;
         let pool_ns = start.elapsed().as_nanos();
-        if let Mode::Adaptive(study) = config.mode {
+        if matches!(config.mode, Mode::Adaptive(_) | Mode::WorkOrder { .. }) {
             header["cold_ns"] = json!({"single":single_ns,"pool":pool_ns});
-            return adaptive_run::execute(study, header, single, pool);
+            return adaptive_run::execute(config.mode, header, single, pool);
         }
         let start = Instant::now();
         let controls_mode = matches!(

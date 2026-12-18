@@ -8,6 +8,8 @@ use std::time::Instant;
 mod selective;
 #[cfg(test)]
 mod tests;
+#[cfg(all(feature = "gpu", feature = "wfa2"))]
+pub(crate) mod work_order;
 
 // Count 12-mer hits in a local +/-8 base band. Never inspect IDs or costs.
 // Short strings have too few distinct sample positions to classify.
@@ -320,10 +322,15 @@ pub(super) fn matched(
     admit(batch)?;
     let bypass = matches!(method, Method::LengthBypass | Method::LengthBypass4);
     let d = crate::fallback::dispatch(batch, cpu, gpu, bypass).map_err(|e| e.to_string())?;
+    Ok(routed_call(d, gpu.score_limit(), start))
+}
+
+#[cfg(all(feature = "gpu", feature = "wfa2"))]
+fn routed_call(d: crate::fallback::Dispatch, limit: u32, start: Instant) -> Call {
     let mut stages = Vec::new();
     if d.batch.submitted > 0 {
         stages.push(Stage {
-            limit: gpu.score_limit(),
+            limit,
             submitted: d.batch.submitted,
             misses: d.batch.recovered,
             dispatch_ns: d.gpu.as_nanos(),
@@ -331,7 +338,7 @@ pub(super) fn matched(
             raw: d.raw,
         });
     }
-    Ok(Call {
+    Call {
         cpu_assigned: d.batch.bypassed,
         gpu_assigned: d.batch.submitted,
         gpu_completed: Some(d.batch.gpu_completed),
@@ -345,7 +352,7 @@ pub(super) fn matched(
         results: d.batch.results,
         elapsed_ns: start.elapsed().as_nanos(),
         ..Call::default()
-    })
+    }
 }
 
 #[cfg(any(test, all(feature = "gpu", feature = "wfa2")))]

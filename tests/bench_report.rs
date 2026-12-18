@@ -1016,6 +1016,33 @@ fn no_backends_means_unavailable_not_fake_timings() {
         }
         assert_eq!(rows[1]["type"], "unavailable");
     }
+    for mode in ["--work-order", "--work-order-trace"] {
+        let run = |options: &[&str]| {
+            Command::new(env!("CARGO_BIN_EXE_wavekernel"))
+                .args(["bench", mode])
+                .args(options)
+                .output()
+                .unwrap()
+        };
+        for invalid in [
+            &[][..],
+            &["--parity-verified", "--evaluation"],
+            &["--parity-verified", "--workers", "2"],
+        ] {
+            assert_eq!(run(invalid).status.code(), Some(2));
+        }
+        let output = run(&["--parity-verified"]);
+        assert!(!output.status.success());
+        let rows: Vec<serde_json::Value> = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows[0]["schema"], "wavekernel-work-order-v1");
+        assert_eq!(rows[0]["diagnostic"], mode.ends_with("-trace"));
+        assert_eq!(rows[0]["workers"], serde_json::json!([4, 10]));
+        assert_eq!(rows[1]["type"], "unavailable");
+    }
     let selection = Command::new(env!("CARGO_BIN_EXE_wavekernel"))
         .args(["bench", "--selection", "--parity-verified"])
         .output()

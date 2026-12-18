@@ -143,16 +143,16 @@ pub(crate) fn dispatch(
         batch,
         gpu.score_limit(),
         bypass,
-        |b| cpu.score(b),
+        |_, b| cpu.score(b),
         |b| gpu.score(b),
     )
 }
 
-fn route(
+pub(crate) fn route(
     batch: &Batch<'_>,
     limit: u32,
     bypass: bool,
-    mut cpu: impl FnMut(&Batch<'_>) -> Result<Vec<PairResult>, BatchError<CpuError>>,
+    mut cpu: impl FnMut(bool, &Batch<'_>) -> Result<Vec<PairResult>, BatchError<CpuError>>,
     gpu: impl FnOnce(&Batch<'_>) -> Result<Vec<PairResult>, BatchError<GpuError>>,
 ) -> Result<Dispatch, ExactError> {
     let start = Instant::now();
@@ -177,7 +177,7 @@ fn route(
     let initial = if assigned.is_empty() {
         vec![]
     } else {
-        cpu(&left)?
+        cpu(false, &left)?
     };
     let cpu_time = start.elapsed();
     let start = Instant::now();
@@ -187,7 +187,7 @@ fn route(
         gpu(eligible)?
     };
     let gpu_time = start.elapsed();
-    let exact = recover(eligible, limit, Ok(raw), cpu)?;
+    let exact = recover(eligible, limit, Ok(raw), |b| cpu(true, b))?;
     let start = Instant::now();
     let results = if assigned.is_empty() {
         exact.results
@@ -310,7 +310,7 @@ mod tests {
             &b,
             2,
             true,
-            |sub| {
+            |_, sub| {
                 jobs.push(sub.pairs.iter().map(Pair::id).collect::<Vec<_>>());
                 pool.score(sub)
             },
@@ -339,20 +339,120 @@ mod tests {
     }
 
     #[test]
+    fn descending_initial_keeps_boundaries_recovery_and_failures() {
+        use crate::cpu::diagnostic::{Trace, initial};
+        let mut cpu = CpuScorer::new(4).unwrap();
+        let mut single = CpuScorer::new(1).unwrap();
+        let a = [b'A'; 289];
+        let t = [b'T'; 289];
+        for limit in [64, 288] {
+            let n = limit as usize;
+            let mut pairs = [
+                Pair::new(100, &a[..n], b"").unwrap(),
+                Pair::new(1, &a[..n - 1], b"").unwrap(),
+                Pair::new(799, b"", &a[..n + 1]).unwrap(),
+                Pair::new(2, &a, &t).unwrap(),
+                Pair::new(10, b"", &a[..n]).unwrap(),
+            ];
+            for _ in 0..2 {
+                let b = Batch::new(pairs.to_vec()).unwrap();
+                let truth = single.score(&b).unwrap();
+                let trace = Trace::new(4);
+                let d = route(
+                    &b,
+                    limit,
+                    true,
+                    |recovery, sub| {
+                        if recovery {
+                            assert_eq!(sub.pairs.len(), 1);
+                            assert_eq!(sub.pairs[0].id(), 2);
+                            cpu.score(sub)
+                        } else {
+                            initial(&mut cpu, sub, true, Some(&trace), Instant::now())
+                        }
+                    },
+                    |sub| {
+                        let mut raw = single.score(sub).unwrap();
+                        for r in &mut raw {
+                            if matches!(r.score, Score::Complete(c) if c > limit) {
+                                r.score = Score::OverLimit;
+                            }
+                        }
+                        Ok(raw)
+                    },
+                )
+                .unwrap();
+                assert_eq!(d.batch.results, truth);
+                assert_eq!(
+                    (d.batch.bypassed, d.batch.gpu_completed, d.batch.recovered),
+                    (3, 1, 1)
+                );
+                assert_eq!(trace.tasks().count(), 3);
+                let err = route(
+                    &b,
+                    limit,
+                    true,
+                    |recovery, sub| {
+                        assert!(!recovery);
+                        initial(&mut cpu, sub, true, None, Instant::now())
+                    },
+                    |_| Err(BatchError::Backend(GpuError::Device("injected".into()))),
+                );
+                assert!(matches!(err, Err(ExactError::Gpu(_))));
+                pairs.reverse();
+            }
+        }
+    }
+
+    #[test]
+    fn descending_skips_empty_owners_and_never_masks_recovery_errors() {
+        use crate::cpu::diagnostic::initial;
+        let mut pool = CpuScorer::new(4).unwrap();
+        let only_cpu = Batch::new(vec![Pair::new(10, b"", b"AC").unwrap()]).unwrap();
+        let call = route(
+            &only_cpu,
+            2,
+            true,
+            |recovery, sub| {
+                assert!(!recovery);
+                initial(&mut pool, sub, true, None, Instant::now())
+            },
+            |_| panic!("no GPU jobs"),
+        )
+        .unwrap();
+        assert_eq!(call.batch.results, [result(10, Score::Complete(3))]);
+        let no_bypass = Batch::new(vec![Pair::new(6, b"AAA", b"TTT").unwrap()]).unwrap();
+        let err = route(
+            &no_bypass,
+            2,
+            true,
+            |recovery, _| {
+                assert!(recovery);
+                Err(BatchError::Backend(CpuError::Allocation))
+            },
+            |_| Ok(vec![result(6, Score::OverLimit)]),
+        );
+        assert!(matches!(
+            err,
+            Err(ExactError::Cpu(BatchError::Backend(CpuError::Allocation)))
+        ));
+    }
+
+    #[test]
     fn no_empty_jobs_and_no_recovery_on_errors() {
         let empty = Batch::new(vec![]).unwrap();
-        let call = route(&empty, 288, true, |_| panic!(), |_| panic!()).unwrap();
+        let call = route(&empty, 288, true, |_, _| panic!(), |_| panic!()).unwrap();
         assert!(call.batch.results.is_empty());
         let all = Batch::new(vec![Pair::new(7, b"", b"AC").unwrap()]).unwrap();
         let mut cpu = CpuScorer::new(1).unwrap();
-        let call = route(&all, 2, true, |b| cpu.score(b), |_| panic!()).unwrap();
+        let call = route(&all, 2, true, |_, b| cpu.score(b), |_| panic!()).unwrap();
         assert_eq!(call.batch.results, cpu.score(&all).unwrap());
         assert_eq!((call.batch.bypassed, call.batch.submitted), (1, 0));
         let failed = route(
             &all,
             2,
             true,
-            |_| Err(BatchError::Backend(CpuError::Allocation)),
+            |_, _| Err(BatchError::Backend(CpuError::Allocation)),
             |_| panic!(),
         );
         assert!(matches!(failed, Err(ExactError::Cpu(_))));
@@ -360,7 +460,7 @@ mod tests {
             &all,
             3,
             true,
-            |_| panic!(),
+            |_, _| panic!(),
             |_| Err(BatchError::Backend(GpuError::TooLarge(7))),
         );
         assert!(matches!(failed, Err(ExactError::Gpu(_))));

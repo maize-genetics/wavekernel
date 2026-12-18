@@ -24,6 +24,7 @@ const HELP: &str = concat!(
        wavekernel bench (--structural | --structural-50k) (1 | 2) [--parity-verified]
        wavekernel bench (--preprocess | --preprocess-50k) (1 | 2) [--parity-verified]
        wavekernel bench (--progressive | --similarity | --hybrid) [--parity-verified]
+       wavekernel bench (--work-order | --work-order-trace) --parity-verified
        wavekernel bench (--prescreen | --length-matched | --index-reuse | --sparse-screen | --selective-screen) [--parity-verified [--evaluation]]
 
 Options:
@@ -58,6 +59,8 @@ Benchmarks write JSON Lines to stdout.
   --hybrid           Compare sequential and concurrent CPU/Metal splits
   --prescreen        Compare length bypass and 21-mer masking on long maize windows
   --length-matched   Compare Metal-first and length bypass with 4 and 10 workers
+  --work-order       Compare Rayon input and descending length-difference order
+  --work-order-trace Pair traced and plain initial CPU phases on mixed development
   --index-reuse      Compare one-off and grouped forward query indexes
   --sparse-screen    Compare sparse chains and containment with length and WK23
   --selective-screen Compare CPU sketch and capped chaining before bounded Metal
